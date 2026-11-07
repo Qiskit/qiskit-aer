@@ -1,0 +1,9 @@
+---
+fixes:
+  - |
+    Fixed chunk exchanges between MPI processes of 2^31 bytes or more, for
+    example 32 qubits on 4 processes in double precision. The byte count went to
+    MPI as an ``int``: at 2^31 bytes MPI failed with a count error, and at 2^32
+    bytes nothing was sent and the result came back wrong without an error.
+    Larger messages now go as fewer elements of a contiguous MPI type.
+    See `#2528 <https://github.com/Qiskit/qiskit-aer/issues/2528>`__.
