@@ -22,12 +22,54 @@
 #endif
 
 #ifdef AER_MPI
+#include <climits>
 #include <mpi.h>
 #endif
 
 namespace AER {
 
 namespace CircuitExecutor {
+
+#ifdef AER_MPI
+// MPI takes an int count, but one chunk exchange can be 2^31 bytes or more
+// (32 qubits on 4 processes in double). A larger message goes as fewer,
+// bigger elements of a contiguous type, so it stays one request.
+inline void mpi_bytes_as_count(uint_t size, int &count, MPI_Datatype &type) {
+  if (size <= (uint_t)INT_MAX) {
+    count = (int)size;
+    type = MPI_BYTE;
+    return;
+  }
+  uint_t block = 1ull << 20;
+  while (size % block != 0)
+    block >>= 1;
+  MPI_Type_contiguous((int)block, MPI_BYTE, &type);
+  MPI_Type_commit(&type);
+  count = (int)(size / block);
+}
+
+inline int mpi_isend_bytes(const void *buf, uint_t size, int dest, int tag,
+                           MPI_Comm comm, MPI_Request *req) {
+  int count;
+  MPI_Datatype type;
+  mpi_bytes_as_count(size, count, type);
+  int ret = MPI_Isend(buf, count, type, dest, tag, comm, req);
+  if (type != MPI_BYTE)
+    MPI_Type_free(&type); // freed once the request completes
+  return ret;
+}
+
+inline int mpi_irecv_bytes(void *buf, uint_t size, int source, int tag,
+                           MPI_Comm comm, MPI_Request *req) {
+  int count;
+  MPI_Datatype type;
+  mpi_bytes_as_count(size, count, type);
+  int ret = MPI_Irecv(buf, count, type, source, tag, comm, req);
+  if (type != MPI_BYTE)
+    MPI_Type_free(&type);
+  return ret;
+}
+#endif
 
 //-------------------------------------------------------------------------
 // Parallel executor class implementation
@@ -1318,14 +1360,14 @@ void ParallelStateExecutor<state_t>::apply_chunk_swap(const reg_t &qubits) {
         auto pRecv = Base::states_[iLocalChunk - Base::global_state_index_]
                          .qreg()
                          .recv_buffer(sizeRecv);
-        MPI_Irecv(pRecv, sizeRecv, MPI_BYTE, iProc, iPair,
-                  Base::distributed_comm_, &reqRecv);
+        mpi_irecv_bytes(pRecv, sizeRecv, iProc, iPair, Base::distributed_comm_,
+                        &reqRecv);
 
         auto pSend = Base::states_[iLocalChunk - Base::global_state_index_]
                          .qreg()
                          .send_buffer(sizeSend);
-        MPI_Isend(pSend, sizeSend, MPI_BYTE, iProc, iPair,
-                  Base::distributed_comm_, &reqSend);
+        mpi_isend_bytes(pSend, sizeSend, iProc, iPair, Base::distributed_comm_,
+                        &reqSend);
 
         MPI_Wait(&reqSend, &st);
         MPI_Wait(&reqRecv, &st);
@@ -1465,20 +1507,20 @@ void ParallelStateExecutor<state_t>::apply_multi_chunk_swap(
 
         if (iProc1 == Base::distributed_rank_) {
           auto pRecv = Base::states_[iChunk1].qreg().recv_buffer(sizeRecv);
-          MPI_Irecv(pRecv + offset2, (sizeRecv >> nswap), MPI_BYTE, iProc2, tid,
-                    Base::distributed_comm_, &reqRecv[i2]);
+          mpi_irecv_bytes(pRecv + offset2, (sizeRecv >> nswap), iProc2, tid,
+                          Base::distributed_comm_, &reqRecv[i2]);
 
           auto pSend = Base::states_[iChunk1].qreg().send_buffer(sizeSend);
-          MPI_Isend(pSend + offset2, (sizeSend >> nswap), MPI_BYTE, iProc2, tid,
-                    Base::distributed_comm_, &reqSend[i2]);
+          mpi_isend_bytes(pSend + offset2, (sizeSend >> nswap), iProc2, tid,
+                          Base::distributed_comm_, &reqSend[i2]);
         } else {
           auto pRecv = Base::states_[iChunk2].qreg().recv_buffer(sizeRecv);
-          MPI_Irecv(pRecv + offset1, (sizeRecv >> nswap), MPI_BYTE, iProc1, tid,
-                    Base::distributed_comm_, &reqRecv[i1]);
+          mpi_irecv_bytes(pRecv + offset1, (sizeRecv >> nswap), iProc1, tid,
+                          Base::distributed_comm_, &reqRecv[i1]);
 
           auto pSend = Base::states_[iChunk2].qreg().send_buffer(sizeSend);
-          MPI_Isend(pSend + offset1, (sizeSend >> nswap), MPI_BYTE, iProc1, tid,
-                    Base::distributed_comm_, &reqSend[i1]);
+          mpi_isend_bytes(pSend + offset1, (sizeSend >> nswap), iProc1, tid,
+                          Base::distributed_comm_, &reqSend[i1]);
         }
 #endif
       }
@@ -1681,14 +1723,14 @@ void ParallelStateExecutor<state_t>::apply_chunk_x(const uint_t qubit) {
         auto pSend = Base::states_[iLocalChunk - Base::global_state_index_]
                          .qreg()
                          .send_buffer(sizeSend);
-        MPI_Isend(pSend, sizeSend, MPI_BYTE, iProc, iPair,
-                  Base::distributed_comm_, &reqSend);
+        mpi_isend_bytes(pSend, sizeSend, iProc, iPair, Base::distributed_comm_,
+                        &reqSend);
 
         auto pRecv = Base::states_[iLocalChunk - Base::global_state_index_]
                          .qreg()
                          .recv_buffer(sizeRecv);
-        MPI_Irecv(pRecv, sizeRecv, MPI_BYTE, iProc, iPair,
-                  Base::distributed_comm_, &reqRecv);
+        mpi_irecv_bytes(pRecv, sizeRecv, iProc, iPair, Base::distributed_comm_,
+                        &reqRecv);
 
         MPI_Wait(&reqSend, &st);
         MPI_Wait(&reqRecv, &st);
@@ -1714,9 +1756,9 @@ void ParallelStateExecutor<state_t>::send_chunk(uint_t local_chunk_index,
   iProc = get_process_by_chunk(global_pair_index);
 
   auto pSend = Base::states_[local_chunk_index].qreg().send_buffer(sizeSend);
-  MPI_Isend(pSend, sizeSend, MPI_BYTE, iProc,
-            local_chunk_index + Base::global_state_index_,
-            Base::distributed_comm_, &reqSend);
+  mpi_isend_bytes(pSend, sizeSend, iProc,
+                  local_chunk_index + Base::global_state_index_,
+                  Base::distributed_comm_, &reqSend);
 
   MPI_Wait(&reqSend, &st);
 
@@ -1736,8 +1778,8 @@ void ParallelStateExecutor<state_t>::recv_chunk(uint_t local_chunk_index,
   iProc = get_process_by_chunk(global_pair_index);
 
   auto pRecv = Base::states_[local_chunk_index].qreg().recv_buffer(sizeRecv);
-  MPI_Irecv(pRecv, sizeRecv, MPI_BYTE, iProc, global_pair_index,
-            Base::distributed_comm_, &reqRecv);
+  mpi_irecv_bytes(pRecv, sizeRecv, iProc, global_pair_index,
+                  Base::distributed_comm_, &reqRecv);
 
   MPI_Wait(&reqRecv, &st);
 #endif
@@ -1754,8 +1796,8 @@ void ParallelStateExecutor<state_t>::send_data(data_t *pSend, uint_t size,
 
   iProc = get_process_by_chunk(pairid);
 
-  MPI_Isend(pSend, size * sizeof(data_t), MPI_BYTE, iProc, myid,
-            Base::distributed_comm_, &reqSend);
+  mpi_isend_bytes(pSend, size * sizeof(data_t), iProc, myid,
+                  Base::distributed_comm_, &reqSend);
 
   MPI_Wait(&reqSend, &st);
 #endif
@@ -1772,8 +1814,8 @@ void ParallelStateExecutor<state_t>::recv_data(data_t *pRecv, uint_t size,
 
   iProc = get_process_by_chunk(pairid);
 
-  MPI_Irecv(pRecv, size * sizeof(data_t), MPI_BYTE, iProc, pairid,
-            Base::distributed_comm_, &reqRecv);
+  mpi_irecv_bytes(pRecv, size * sizeof(data_t), iProc, pairid,
+                  Base::distributed_comm_, &reqRecv);
 
   MPI_Wait(&reqRecv, &st);
 #endif
