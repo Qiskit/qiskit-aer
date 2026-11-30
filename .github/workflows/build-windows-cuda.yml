@@ -61,6 +61,41 @@ jobs:
           }
           & (Join-Path $root "bin\nvcc.exe") --version
 
+      
+      - name: Create CUDA junction (no spaces)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+
+          $cudaRoot = $env:CUDA_PATH
+          $junction = "C:\CUDA"
+
+          if (!(Test-Path "$cudaRoot\bin\nvcc.exe")) {
+            throw "nvcc.exe not found in $cudaRoot"
+          }
+
+          if (Test-Path $junction) {
+            $item = Get-Item $junction -Force
+            if ($item.LinkType -ne "Junction") {
+              throw "$junction exists but is not a junction"
+            }
+            cmd /c rmdir "$junction"
+          }
+
+          cmd /c mklink /J "$junction" "$cudaRoot"
+
+          if ($LASTEXITCODE -ne 0) {
+            throw "Failed to create CUDA junction"
+          }
+
+          "CUDA_PATH=$junction" | Out-File $env:GITHUB_ENV -Append
+          "C:\CUDA\bin" | Out-File $env:GITHUB_PATH -Append
+
+          Write-Host "CUDA junction created:"
+          Get-Item $junction -Force | Format-List FullName,LinkType,Target
+          & "$junction\bin\nvcc.exe" --version
+
+
       - name: Setup MSVC environment
         uses: ilammy/msvc-dev-cmd@v1
         with:
@@ -139,7 +174,7 @@ jobs:
 
           Write-Host "cmake in use: $((Get-Command cmake).Source)"
 
-          $cudaRoot = $env:CUDA_PATH -replace '\\', '/'
+          $cudaRoot = "C:/CUDA"
 
           $buildArgs = @(
             "setup.py", "bdist_wheel", "--build-type=Release", "--",
