@@ -68,8 +68,8 @@ T write_value(size_t index, const T &v) {
 
 template <typename T>
 void read_value(const py::tuple &t, size_t index, optional<T> &v) {
-  if (t[index].cast<py::tuple>()[0].cast<bool>())
-    v.value(t[index].cast<py::tuple>()[1].cast<T>());
+  if (py::cast<bool>(py::cast<py::tuple>(t[index])[0]))
+    v.value(py::cast<T>(py::cast<py::tuple>(t[index])[1]));
 }
 
 template <typename T>
