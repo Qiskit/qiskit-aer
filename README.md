@@ -1,170 +1,95 @@
-# Aer - high performance quantum circuit simulation for Qiskit
+# qiskit-aer-cuda-windows
 
-[![License](https://img.shields.io/github/license/Qiskit/qiskit-aer.svg?style=popout-square)](https://opensource.org/licenses/Apache-2.0)
-[![Build](https://github.com/Qiskit/qiskit-aer/actions/workflows/build.yml/badge.svg?branch=main)](https://github.com/Qiskit/qiskit-aer/actions/workflows/build.yml)
-[![Tests](https://github.com/Qiskit/qiskit-aer/actions/workflows/tests.yml/badge.svg?branch=main)](https://github.com/Qiskit/qiskit-aer/actions/workflows/tests.yml)
-[![](https://img.shields.io/github/release/Qiskit/qiskit-aer.svg?style=popout-square)](https://github.com/Qiskit/qiskit-aer/releases)
-[![](https://img.shields.io/pypi/dm/qiskit-aer.svg?style=popout-square)](https://pypi.org/project/qiskit-aer/)
-[![Qiskit Ecosystem](https://qisk.it/e-474599a7)](https://qisk.it/e)
+**Unofficial Windows x64 CUDA build of [Qiskit Aer](https://github.com/Qiskit/qiskit-aer).**
+*Not affiliated with or endorsed by IBM or the Qiskit project.*
 
-**Aer** is a high performance simulator for quantum circuits written in Qiskit, that includes realistic noise models.
-
-| :exclamation:  **Reduced Maintenance Mode**  |
-|----------------------------------------------|
-| Aer is currently operating under **reduced maintenance**. The maintainers are only able to address **critical bug fixes**. Feature requests and non-critical enhancements have been placed in the backlog and will be revisited as capacity allows. |
+[![License](https://img.shields.io/github/license/antodellarte/qiskit-aer-cuda-windows?style=popout-square)](https://github.com/antodellarte/qiskit-aer-cuda-windows/blob/windows-cuda/LICENSE.txt) [![Build](https://github.com/antodellarte/qiskit-aer-cuda-windows/actions/workflows/build-windows-cuda.yml/badge.svg?branch=windows-cuda)](https://github.com/antodellarte/qiskit-aer-cuda-windows/actions/workflows/build-windows-cuda.yml)[![GPU Tests](https://github.com/antodellarte/qiskit-aer-cuda-windows/actions/workflows/test-windows-cuda-gpu.yml/badge.svg?branch=windows-cuda)](https://github.com/antodellarte/qiskit-aer-cuda-windows/actions/workflows/test-windows-cuda-gpu.yml)[![Python](https://img.shields.io/badge/Python-3.12-blue?style=popout-square&logo=python)](https://www.python.org/) [![CUDA](https://img.shields.io/badge/CUDA-12.9-green?style=popout-square&logo=nvidia)](https://developer.nvidia.com/cuda-toolkit) [![GPU Architectures](https://img.shields.io/badge/GPU-RTX%2020%2F30%2F40%2F50%20Series-76B900?style=popout-square&logo=nvidia)](https://github.com/antodellarte/qiskit-aer-cuda-windows) [![Platform](https://img.shields.io/badge/Platform-Windows%20x64-blue?style=popout-square&logo=windows)](https://github.com/antodellarte/qiskit-aer-cuda-windows) [![GitHub Release](https://img.shields.io/github/v/release/antodellarte/qiskit-aer-cuda-windows?style=popout-square)](https://github.com/antodellarte/qiskit-aer-cuda-windows/releases)
 
 
-## Installation
 
-We encourage installing Aer via the pip tool (a python package manager):
 
-```bash
-pip install qiskit-aer
+Qiskit Aer's official GPU wheels are published for Linux only. This fork provides a prebuilt Windows wheel with the CUDA (Thrust) backend, plus the small source fixes and the notes needed to build it yourself.
+
+## Download
+
+Get the wheel and `SHA256SUMS.txt` from the **Releases** page of this repository.
+
+| | |
+|---|---|
+| Platform | Windows x64 |
+| Python | 3.12 (`cp312`) |
+| CUDA toolkit used to build | 12.9 (runtime libraries are **not** bundled) |
+| GPU architectures (native code) | `sm_75` (RTX 20 / GTX 16), `sm_86` (RTX 30), `sm_89` (RTX 40), `sm_120` (RTX 50); PTX is embedded for each of them |
+| No native code | Data-center parts such as `sm_80` / `sm_90` / `sm_100`, and GPUs older than Turing. They might run through the driver's PTX JIT, but this is untested |
+
+## Install
+Verify the download first:
+
+```powershell
+(Get-FileHash .\qiskit_aer-*.whl -Algorithm SHA256).Hash.ToLower()
 ```
 
-Pip will handle all dependencies automatically for us, and you will always install the latest (and well-tested) version.
+and compare with `SHA256SUMS.txt`.
 
-To install from source, follow the instructions in the [contribution guidelines](CONTRIBUTING.md).
+Use a fresh virtual environment: the wheel replaces any CPU-only `qiskit-aer`.
 
-## Installing GPU support
-
-In order to install and run the GPU supported simulators on Linux, you need CUDA&reg; 11.2 or newer previously installed.
-CUDA&reg; itself would require a set of specific GPU drivers. Please follow CUDA&reg; installation procedure in the NVIDIA&reg; [web](https://www.nvidia.com/drivers).
-
-If you want to install our GPU supported simulators, you have to install this other package:
-
-```bash
-pip install qiskit-aer-gpu
+```powershell
+py -3.12 -m venv aer-cuda
+.\aer-cuda\Scripts\Activate.ps1
+pip install qiskit
+pip install --force-reinstall --no-deps .\qiskit_aer-<version>-cp312-cp312-win_amd64.whl
 ```
 
-The package above is for CUDA&reg; 12, so if your system has CUDA&reg; 11 installed, install separate package:
-```bash
-pip install qiskit-aer-gpu-cu11
-```
 
-This will overwrite your current `qiskit-aer` package installation giving you
-the same functionality found in the canonical `qiskit-aer` package, plus the
-ability to run the GPU supported simulators: statevector, density matrix, and unitary.
 
-**Note**: This package is only available on x86_64 Linux. For other platforms
-that have CUDA support, you will have to build from source. You can refer to
-the [contributing guide](CONTRIBUTING.md#building-with-gpu-support)
-for instructions on doing this.
+## Use
 
-## Simulating your first Qiskit circuit with Aer
-Now that you have Aer installed, you can start simulating quantum circuits using primitives and noise models. Here is a basic example:
-
-```
-$ python
-```
+You need an NVIDIA driver and the CUDA 12.x runtime libraries. Make the CUDA `bin`
+folder visible to Python before importing Aer:
 
 ```python
-from qiskit import transpile
-from qiskit.circuit.library import RealAmplitudes
-from qiskit.quantum_info import SparsePauliOp
+import os
+os.add_dll_directory(r"C:\Program Files\NVIDIA GPU Computing Toolkit\CUDA\v12.9\bin")
+
 from qiskit_aer import AerSimulator
+print(AerSimulator().available_devices())          # ('CPU', 'GPU')
 
-sim = AerSimulator()
-# --------------------------
-# Simulating using estimator
-#---------------------------
-from qiskit_aer.primitives import EstimatorV2
-
-psi1 = transpile(RealAmplitudes(num_qubits=2, reps=2), sim, optimization_level=0)
-psi2 = transpile(RealAmplitudes(num_qubits=2, reps=3), sim, optimization_level=0)
-
-H1 = SparsePauliOp.from_list([("II", 1), ("IZ", 2), ("XI", 3)])
-H2 = SparsePauliOp.from_list([("IZ", 1)])
-H3 = SparsePauliOp.from_list([("ZI", 1), ("ZZ", 1)])
-
-theta1 = [0, 1, 1, 2, 3, 5]
-theta2 = [0, 1, 1, 2, 3, 5, 8, 13]
-theta3 = [1, 2, 3, 4, 5, 6]
-
-estimator = EstimatorV2()
-
-# calculate [ [<psi1(theta1)|H1|psi1(theta1)>,
-#              <psi1(theta3)|H3|psi1(theta3)>],
-#             [<psi2(theta2)|H2|psi2(theta2)>] ]
-job = estimator.run(
-    [
-        (psi1, [H1, H3], [theta1, theta3]),
-        (psi2, H2, theta2)
-    ],
-    precision=0.01
-)
-result = job.result()
-print(f"expectation values : psi1 = {result[0].data.evs}, psi2 = {result[1].data.evs}")
-
-# --------------------------
-# Simulating using sampler
-# --------------------------
-from qiskit_aer.primitives import SamplerV2
-from qiskit import QuantumCircuit
-
-# create a Bell circuit
-bell = QuantumCircuit(2)
-bell.h(0)
-bell.cx(0, 1)
-bell.measure_all()
-
-# create two parameterized circuits
-pqc = RealAmplitudes(num_qubits=2, reps=2)
-pqc.measure_all()
-pqc = transpile(pqc, sim, optimization_level=0)
-pqc2 = RealAmplitudes(num_qubits=2, reps=3)
-pqc2.measure_all()
-pqc2 = transpile(pqc2, sim, optimization_level=0)
-
-theta1 = [0, 1, 1, 2, 3, 5]
-theta2 = [0, 1, 2, 3, 4, 5, 6, 7]
-
-# initialization of the sampler
-sampler = SamplerV2()
-
-# collect 128 shots from the Bell circuit
-job = sampler.run([bell], shots=128)
-job_result = job.result()
-print(f"counts for Bell circuit : {job_result[0].data.meas.get_counts()}")
- 
-# run a sampler job on the parameterized circuits
-job2 = sampler.run([(pqc, theta1), (pqc2, theta2)])
-job_result = job2.result()
-print(f"counts for parameterized circuit : {job_result[0].data.meas.get_counts()}")
-
-# --------------------------------------------------
-# Simulating with noise model from actual hardware
-# --------------------------------------------------
-from qiskit_ibm_runtime import QiskitRuntimeService
-provider = QiskitRuntimeService()
-backend = provider.least_busy()
-
-# create sampler from the actual backend
-sampler = SamplerV2.from_backend(backend)
-
-# run a sampler job on the parameterized circuits with noise model of the actual hardware
-bell_t = transpile(bell, AerSimulator(basis_gates=backend.basis_gates), optimization_level=0)
-job3 = sampler.run([bell_t], shots=128)
-job_result = job3.result()
-print(f"counts for Bell circuit w/noise: {job_result[0].data.meas.get_counts()}")
+sim = AerSimulator(method="statevector", device="GPU")
 ```
 
-## Contribution Guidelines
+Statevector memory grows as $2^n \times C$: with 8 GB of VRAM, about
+28 qubits in double precision and 29 in single precision.
 
-If you'd like to contribute to Aer, please take a look at our
-[contribution guidelines](CONTRIBUTING.md). This project adheres to Qiskit's [code of conduct](CODE_OF_CONDUCT.md). By participating, you are expected to uphold this code.
+## Testing status
 
-We use [GitHub issues](https://github.com/Qiskit/qiskit-aer/issues) for tracking requests and bugs. Please use our [slack](https://qiskit.slack.com) for discussion and simple questions. To join our Slack community use the [link](https://qiskit.slack.com/join/shared_invite/zt-fybmq791-hYRopcSH6YetxycNPXgv~A#/) or submit a [request to join](https://qisk.it/join-slack) the Qiskit slack workspace. For questions that are more suited for a forum, we use the Qiskit tag in the [Stack Exchange](https://quantumcomputing.stackexchange.com/questions/tagged/qiskit).
+Only the following configurations have been tested on real hardware:
 
-## Next Steps
+| GPU | Architecture | Driver | CUDA | Python |
+|---|---|---|---|---|
+| RTX 5060 Laptop (8 GB) | sm_120 | 617.42 (Studio)| 12.9 | 3.12 |
+|RTX 3080 (10 GB) | sm_86 | 621.40 (Game-Ready)| 12.9 | 3.12|
 
-Now you're set up and ready to check out some of the other examples from the [Aer documentation](https://qiskit.github.io/qiskit-aer/).
+The other architectures are compiled into the wheel but **have not been run on
+physical hardware**. Reports from other GPUs are welcome as issues.
 
-## Authors and Citation
+## Changes with respect to upstream
 
-Aer is the work of [many people](https://github.com/Qiskit/qiskit-aer/graphs/contributors) who contribute to the project at different levels.
-If you use Qiskit, please cite as per the included [BibTeX file](https://github.com/Qiskit/qiskit/blob/main/CITATION.bib).
+- `CMakeLists.txt`: the regex that derives `CMAKE_CUDA_ARCHITECTURES` matched exactly
+  two digits (`sm_[0-9][0-9]`), so `sm_120` was truncated to `12` and nvcc failed.
+  Now `sm_[0-9]+`. This is a candidate for an upstream pull request.
+- `qiskit_aer/backends/wrappers/aer_controller_binding.hpp`: `read_value` uses
+  `py::cast<...>(...)` instead of chained `.cast<...>()` calls, which nvcc rejected
+  together with pybind11 3.x.
+
+Building also needs a one-line patch to CMake's legacy `FindCUDA` module, which lives
+outside this repository. See [BUILDING.md](BUILDING.md).
+
+## Build from source
+
+See [BUILDING.md](BUILDING.md).
 
 ## License
 
-[Apache License 2.0](LICENSE.txt)
+Qiskit Aer is licensed under the Apache License 2.0 (see `LICENSE.txt`). This fork
+keeps that license and the upstream copyright notices. The modifications are listed
+above and are visible in the commit history.
