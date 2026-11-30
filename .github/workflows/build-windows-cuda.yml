@@ -84,7 +84,7 @@ jobs:
           }
 
           # FindCUDA is removed/deprecated in CMake 4; keep a 3.x CMake and Ninja
-          & $py -m pip install "cmake>=3.18,<4" ninja
+          & $py -m pip install "cmake>=3.18,<4" ninja pybind11
           if ($LASTEXITCODE -ne 0) { throw "cmake/ninja install failed" }
 
           $scripts = (Resolve-Path ".\build-venv\Scripts").Path
