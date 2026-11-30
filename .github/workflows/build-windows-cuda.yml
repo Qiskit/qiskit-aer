@@ -1,0 +1,236 @@
+name: Build Windows CUDA
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-windows-cuda-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  CUDA_VERSION: "12.8.1"   # sm_120 needs >= 12.8; 12.9.x can be used if supported by the action
+  PYTHONUTF8: "1"
+
+jobs:
+  build:
+    runs-on: windows-2022
+    timeout-minutes: 300
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Clean previous outputs
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          foreach ($p in @("dist", "_skbuild", "build", "build-venv", "wheel-inspect",
+                           "build.log", "elf.log", "ptx.log")) {
+            if (Test-Path $p) { Remove-Item $p -Recurse -Force }
+          }
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          architecture: x64
+
+      - name: Install CUDA Toolkit
+        uses: Jimver/cuda-toolkit@6008063726ffe3309d1b22e413d9e88fed91a2f2 # v0.2.29
+        id: cuda-toolkit
+        with:
+          cuda: ${{ env.CUDA_VERSION }}
+          method: network
+          sub-packages: '["nvcc","cudart","cublas","cublas_dev","cusolver","cusolver_dev","cusparse","cusparse_dev","thrust","cuobjdump"]'
+
+      - name: Verify CUDA toolkit
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $root = $env:CUDA_PATH
+          if (!$root) { throw "CUDA_PATH is not set" }
+          Write-Host "CUDA_PATH = $root"
+          foreach ($f in @("bin\nvcc.exe", "bin\cuobjdump.exe")) {
+            if (!(Test-Path (Join-Path $root $f))) { throw "Missing $f in $root" }
+          }
+          if (!(Get-ChildItem (Join-Path $root "bin") -Filter "cudart64_12.dll" -Recurse -ErrorAction SilentlyContinue)) {
+            throw "cudart64_12.dll not found under $root"
+          }
+          & (Join-Path $root "bin\nvcc.exe") --version
+
+      - name: Setup MSVC environment
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+
+      - name: Create build environment
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Continue"
+
+          python -m venv build-venv
+          if ($LASTEXITCODE -ne 0) { throw "venv creation failed" }
+          $py = ".\build-venv\Scripts\python.exe"
+
+          & $py -m pip install --upgrade pip setuptools wheel
+          if ($LASTEXITCODE -ne 0) { throw "pip upgrade failed" }
+
+          if (Test-Path requirements-dev.txt) {
+            & $py -m pip install -r requirements-dev.txt
+            if ($LASTEXITCODE -ne 0) { throw "requirements-dev install failed" }
+          }
+
+          # FindCUDA is removed/deprecated in CMake 4; keep a 3.x CMake and Ninja
+          & $py -m pip install "cmake>=3.18,<4" ninja
+          if ($LASTEXITCODE -ne 0) { throw "cmake/ninja install failed" }
+
+          $scripts = (Resolve-Path ".\build-venv\Scripts").Path
+          Add-Content -Path $env:GITHUB_PATH -Value $scripts
+
+      - name: Patch CMake CUDA architecture regex (venv copy only)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+
+          # sm_120 has a two-digit major version; stock FindCUDA only accepts [0-9].
+          # Only the private copy of CMake inside build-venv is patched.
+          $modules = @(Get-ChildItem ".\build-venv\Lib\site-packages\cmake" -Recurse `
+            -Filter select_compute_arch.cmake -File)
+          if ($modules.Count -ne 1) {
+            throw "Expected one select_compute_arch.cmake in build-venv; found $($modules.Count)"
+          }
+          $module = $modules[0]
+
+          $lines = [IO.File]::ReadAllLines($module.FullName)
+          $indices = @(for ($i = 0; $i -lt $lines.Count; $i++) {
+            if ($lines[$i] -match 'arch_name MATCHES' -and $lines[$i] -match '\[0-9\]') { $i }
+          })
+          if ($indices.Count -lt 1) {
+            throw "Architecture regex line not found in $($module.FullName)"
+          }
+
+          $index = $indices[0]
+          $originalLine = $lines[$index]
+
+          if ($originalLine -match '\[0-9\]\+') {
+            Write-Host "Already patched: $originalLine"
+          } else {
+            # replace only the first [0-9] (the major version)
+            $regex = [regex]'\[0-9\]'
+            $patchedLine = $regex.Replace($originalLine, '[0-9]+', 1)
+            if ($patchedLine -eq $originalLine) { throw "Patch did not change the line: $originalLine" }
+            $lines[$index] = $patchedLine
+            [IO.File]::WriteAllLines($module.FullName, $lines)
+          }
+
+          $written = ([IO.File]::ReadAllLines($module.FullName))[$index]
+          if ($written -notmatch '\[0-9\]\+') { throw "Patch verification failed: $written" }
+          Write-Host "Patched: $written"
+          Write-Host "Module : $($module.FullName)"
+
+      - name: Build CUDA wheel
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Continue"
+          $py = (Resolve-Path ".\build-venv\Scripts\python.exe").Path
+
+          Write-Host "cmake in use: $((Get-Command cmake).Source)"
+
+          $cudaRoot = $env:CUDA_PATH -replace '\\', '/'
+
+          $buildArgs = @(
+            "setup.py", "bdist_wheel", "--build-type=Release", "--",
+            "-G", "Ninja",
+            "-DAER_THRUST_BACKEND=CUDA",
+            "-DCUDA_TOOLKIT_ROOT_DIR=$cudaRoot",
+            "-DAER_CUDA_ARCH=7.5;8.6;8.9;12.0+PTX"
+          )
+
+          & $py @buildArgs 2>&1 | Tee-Object -FilePath build.log
+          if ($LASTEXITCODE -ne 0) {
+            throw "CUDA wheel build failed; inspect build.log"
+          }
+
+      - name: Inspect CUDA architectures in wheel
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Continue"
+
+          $wheels = @(Get-ChildItem dist -Filter *.whl -File)
+          if ($wheels.Count -ne 1) { throw "Expected exactly one wheel in dist; found $($wheels.Count)" }
+          $wheel = $wheels[0]
+
+          $inspectDir = Join-Path $PWD "wheel-inspect"
+          New-Item -ItemType Directory -Force -Path $inspectDir | Out-Null
+
+          & .\build-venv\Scripts\python.exe -c "import zipfile,sys; zipfile.ZipFile(sys.argv[1]).extractall(sys.argv[2])" $wheel.FullName $inspectDir
+          if ($LASTEXITCODE -ne 0) { throw "Could not extract wheel for inspection" }
+
+          $extension = Get-ChildItem $inspectDir -Recurse -Filter *.pyd -File |
+            Where-Object { $_.Name -match 'controller_wrappers' } |
+            Select-Object -First 1
+          if (!$extension) { throw "Aer controller_wrappers extension was not found inside the wheel" }
+
+          $cuobjdump = Get-Command cuobjdump -ErrorAction SilentlyContinue
+          if (!$cuobjdump) { throw "cuobjdump was not found in PATH" }
+
+          & $cuobjdump.Source --list-elf $extension.FullName 2>&1 | Tee-Object -FilePath elf.log
+          if ($LASTEXITCODE -ne 0) { throw "cuobjdump --list-elf failed" }
+
+          & $cuobjdump.Source --list-ptx $extension.FullName 2>&1 | Tee-Object -FilePath ptx.log
+          if ($LASTEXITCODE -ne 0) { throw "cuobjdump --list-ptx failed" }
+
+          $elf = Get-Content elf.log -Raw
+          $ptx = Get-Content ptx.log -Raw
+
+          foreach ($architecture in @("sm_75", "sm_86", "sm_89", "sm_120")) {
+            if ($elf -notmatch [regex]::Escape($architecture)) {
+              throw "Missing ELF architecture: $architecture"
+            }
+          }
+
+          # cuobjdump lists PTX entries as e.g. "xxx.sm_120.ptx" (not "compute_120")
+          if ($ptx -notmatch 'sm_120|compute_120') {
+            throw "Missing PTX for architecture 120"
+          }
+
+          Write-Host "Wheel contains the requested CUDA architecture targets."
+
+      - name: Generate SHA256 checksum
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $wheels = @(Get-ChildItem dist -Filter *.whl -File)
+          if ($wheels.Count -ne 1) {
+            throw "Expected exactly one wheel in dist; found $($wheels.Count)"
+          }
+
+          $wheel = $wheels[0]
+          $hash = (Get-FileHash $wheel.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$hash  $($wheel.Name)" | Set-Content (Join-Path $wheel.DirectoryName "SHA256SUMS.txt") -Encoding ascii
+          Write-Host "SHA256: $hash  $($wheel.Name)"
+
+      - name: Upload wheel
+        uses: actions/upload-artifact@v4
+        with:
+          name: qiskit-aer-windows-cuda-cp312
+          path: |
+            dist/*.whl
+            dist/SHA256SUMS.txt
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Upload build logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: qiskit-aer-windows-cuda-cp312-logs
+          path: |
+            build.log
+            elf.log
+            ptx.log
+          if-no-files-found: ignore
+          retention-days: 30

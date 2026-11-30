@@ -28,6 +28,7 @@ contrib/standalone/version.hpp
 *.env
 *.idea/
 test/.asv
+.workflow_test/
 
 .tox/
 .stestr/
