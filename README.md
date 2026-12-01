@@ -57,7 +57,7 @@ print(AerSimulator().available_devices())          # ('CPU', 'GPU')
 sim = AerSimulator(method="statevector", device="GPU")
 ```
 
-Statevector memory grows as $2^n \times C$: with 8 GB of VRAM, about
+Statevector memory grows as (2^n)×C : with 8 GB of VRAM, about
 28 qubits in double precision and 29 in single precision.
 
 ## Testing status
