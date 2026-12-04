@@ -606,17 +606,22 @@ class TestThreadManagement(SimulatorTestCase):
 
     @requires_omp
     @requires_multiprocessing
-    def test_chunk_state_update_threads(self):
-        """Test that statevector chunks get the parallel_state_update threads"""
+    @data("statevector", "density_matrix", "unitary")
+    def test_chunk_state_update_threads(self, method):
+        """Test that chunks get the parallel_state_update threads"""
         backend = self.backend(
-            method="statevector",
+            method=method,
             blocking_enable=True,
             blocking_qubits=3,
             **self.backend_options_parallel(),
         )
         circuit = transpile(QuantumVolume(5, 2, seed=0), backend)
-        circuit.measure_all()
-        result = backend.run(circuit, shots=10).result()
+        if method == "unitary":
+            circuit.save_unitary()
+            result = backend.run(circuit, shots=1).result()
+        else:
+            circuit.measure_all()
+            result = backend.run(circuit, shots=10).result()
         self.assertSuccess(result)
         metadata = result.results[0].metadata
         self.assertEqual(
