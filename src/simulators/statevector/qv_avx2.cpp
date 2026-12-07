@@ -1132,7 +1132,7 @@ Avx apply_diagonal_matrix_avx<double>(
 
     const size_t q0_mask = q0_mask_;
     const auto batch = (data_size <= (1UL << 5) ? 0 : 4);
-    const int64_t END = data_size >> (batch + 1);
+    const int64_t END = data_size >> (batch + 2);
 
 #pragma omp for
     for (int64_t k = 0; k < END; k += 1) {
