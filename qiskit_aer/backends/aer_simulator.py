@@ -879,7 +879,10 @@ class AerSimulator(AerBackend):
         return copy.copy(self._AVAILABLE_METHODS)
 
     def available_devices(self):
-        """Return the available simulation methods."""
+        """Return the simulation devices available to this simulator.
+
+        GPU-specific simulators report only the GPU device.
+        """
         if "_gpu" in self.name:
             return ["GPU"]
         return copy.copy(self._AVAILABLE_DEVICES)
