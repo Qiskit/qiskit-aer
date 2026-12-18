@@ -10,8 +10,9 @@
 # copyright notice, and modified files need to carry a notice indicating
 # that they have been altered from the originals.
 """
-Noise model class for Qiskit Aer simulators.
+Noise model class for Aer simulators.
 """
+
 import copy
 import json
 import logging
@@ -20,19 +21,15 @@ from warnings import warn, catch_warnings, filterwarnings
 
 import numpy as np
 
-from qiskit.circuit import Instruction, Delay
-from qiskit.circuit import QuantumCircuit
-from qiskit.circuit import Reset
-from qiskit.circuit.library.generalized_gates import PauliGate
-from qiskit.extensions import UnitaryGate
+from qiskit.circuit import QuantumCircuit, Instruction, Delay, Reset
+from qiskit.circuit.library.generalized_gates import PauliGate, UnitaryGate
 from qiskit.providers import QubitProperties
-from qiskit.providers.exceptions import BackendPropertyError
-from qiskit.providers.models import BackendProperties
 from qiskit.transpiler import PassManager
 from qiskit.utils import apply_prefix
 from .device.models import _excited_population, _truncate_t2_value
 from .device.models import basic_device_gate_errors
 from .device.models import basic_device_readout_errors
+from .errors.base_quantum_error import BaseQuantumError
 from .errors.quantum_error import QuantumError
 from .errors.readout_error import ReadoutError
 from .noiseerror import NoiseError
@@ -53,14 +50,14 @@ class AerJSONEncoder(json.JSONEncoder):
     """
 
     # pylint: disable=method-hidden,arguments-differ
-    def default(self, obj):
-        if isinstance(obj, np.ndarray):
-            return obj.tolist()
-        if isinstance(obj, complex):
-            return [obj.real, obj.imag]
-        if hasattr(obj, "to_dict"):
-            return obj.to_dict()
-        return super().default(obj)
+    def default(self, o):
+        if isinstance(o, np.ndarray):
+            return o.tolist()
+        if isinstance(o, complex):
+            return [o.real, o.imag]
+        if hasattr(o, "to_dict"):
+            return o.to_dict()
+        return super().default(o)
 
 
 class QuantumErrorLocation(Instruction):
@@ -78,7 +75,7 @@ class QuantumErrorLocation(Instruction):
 
 
 class NoiseModel:
-    """Noise model class for Qiskit Aer simulators.
+    """Noise model class for Aer simulators.
 
     This class is used to represent noise model for the
     :class:`~qiskit_aer.QasmSimulator`. It can be used to construct
@@ -384,6 +381,14 @@ class NoiseModel:
                 )
             dt = backend.dt
         elif backend_interface_version <= 1:
+            # BackendV1 will be removed in Qiskit 2.0, so we will remove this soon
+            warn(
+                " from_backend using V1 based backend is deprecated as of Aer 0.15"
+                " and will be removed no sooner than 3 months from that release"
+                " date. Please use backends based on V2.",
+                DeprecationWarning,
+                stacklevel=2,
+            )
             properties = backend.properties()
             configuration = backend.configuration()
             basis_gates = configuration.basis_gates
@@ -429,7 +434,7 @@ class NoiseModel:
                     _excited_population(freq=q.frequency, temperature=temperature)
                     for q in all_qubit_properties
                 ]
-            except BackendPropertyError:
+            except ValueError:
                 excited_state_populations = None
             try:
                 t1s = [prop.t1 for prop in all_qubit_properties]
@@ -440,9 +445,10 @@ class NoiseModel:
                     dt=dt,
                     op_types=Delay,
                     excited_state_populations=excited_state_populations,
+                    target=target,
                 )
                 noise_model._custom_noise_passes.append(delay_pass)
-            except BackendPropertyError:
+            except ValueError:
                 # Device does not have the required T1 or T2 information
                 # in its properties
                 pass
@@ -452,7 +458,7 @@ class NoiseModel:
     @classmethod
     def from_backend_properties(
         cls,
-        backend_properties: BackendProperties,
+        backend_properties: "BackendProperties",
         gate_error: bool = True,
         readout_error: bool = True,
         thermal_relaxation: bool = True,
@@ -462,6 +468,7 @@ class NoiseModel:
         dt: Optional[float] = None,
     ):
         """Return a noise model derived from a backend properties.
+        We assume the structure of the class `BackendProperties` in `qiskit-ibm-runtime`
 
         This method basically generates a noise model in the same way as
         :meth:`~.NoiseModel.from_backend`. One small difference is that the ``dt`` option is
@@ -473,6 +480,7 @@ class NoiseModel:
 
         Args:
             backend_properties (BackendProperties): The property of backend.
+                We assume the structure of the class `BackendProperties` in `qiskit-ibm-runtime`
             gate_error (Bool): Include depolarizing gate errors (Default: True).
             readout_error (Bool): Include readout errors in model (Default: True).
             thermal_relaxation (Bool): Include thermal relaxation errors (Default: True).
@@ -500,10 +508,11 @@ class NoiseModel:
         Raises:
             NoiseError: If the input backend properties are not valid.
         """
-        if not isinstance(backend_properties, BackendProperties):
-            raise NoiseError(
-                "{} is not a Qiskit backend or" " BackendProperties".format(backend_properties)
-            )
+        for required_field in ["gates", "qubits", "frequency", "t1", "t2"]:
+            if not hasattr(backend_properties, required_field):
+                raise NoiseError(
+                    f"Backend properties are missing the required field '{required_field}'"
+                )
         basis_gates = set()
         for prop in backend_properties.gates:
             basis_gates.add(prop.gate)
@@ -536,7 +545,7 @@ class NoiseModel:
                     )
                     for q in range(num_qubits)
                 ]
-            except BackendPropertyError:
+            except ValueError:
                 excited_state_populations = None
             try:
                 delay_pass = RelaxationNoisePass(
@@ -550,7 +559,7 @@ class NoiseModel:
                     excited_state_populations=excited_state_populations,
                 )
                 noise_model._custom_noise_passes.append(delay_pass)
-            except BackendPropertyError:
+            except ValueError:
                 # Device does not have the required T1 or T2 information
                 # in its properties
                 pass
@@ -639,7 +648,7 @@ class NoiseModel:
 
     def reset(self):
         """Reset the noise model."""
-        self.__init__()
+        self.__init__()  # pylint: disable = unnecessary-dunder-call
 
     def add_basis_gates(self, instructions):
         """Add additional gates to the noise model basis_gates.
@@ -677,7 +686,7 @@ class NoiseModel:
             If the error object is ideal it will not be added to the model.
         """
         # Format input as QuantumError
-        if not isinstance(error, QuantumError):
+        if not isinstance(error, BaseQuantumError):
             try:
                 error = QuantumError(error)
             except NoiseError as ex:
@@ -735,7 +744,7 @@ class NoiseModel:
             If the error object is ideal it will not be added to the model.
         """
         # Error checking
-        if not isinstance(error, QuantumError):
+        if not isinstance(error, BaseQuantumError):
             try:
                 error = QuantumError(error)
             except NoiseError as ex:
@@ -754,7 +763,7 @@ class NoiseModel:
         for name, label in self._instruction_names_labels(instructions):
             self._check_number_of_qubits(error, name)
             if not isinstance(label, str):
-                raise NoiseError("Qobj invalid instructions.")
+                raise NoiseError("QuantumCircuit invalid instructions.")
             # Check number of qubits is correct for standard instructions
             self._check_number_of_qubits(error, name)
             if label in self._local_quantum_errors:
@@ -958,25 +967,22 @@ class NoiseModel:
     def from_dict(noise_dict):
         """
         Load NoiseModel from a dictionary.
-
         Args:
             noise_dict (dict): A serialized noise model.
-
         Returns:
             NoiseModel: the noise model.
-
         Raises:
             NoiseError: if dict cannot be converted to NoiseModel.
         """
         warn(
-            "from_dict has been deprecated as of qiskit-aer 0.10.0"
+            "from_dict has been deprecated as of qiskit-aer 0.15.0"
             " and will be removed no earlier than 3 months from that release date.",
             DeprecationWarning,
             stacklevel=2,
         )
 
         def inst_dic_list_to_circuit(dic_list):
-            num_qubits = max([max(dic["qubits"]) for dic in dic_list]) + 1
+            num_qubits = max(max(dic["qubits"]) for dic in dic_list) + 1
             circ = QuantumCircuit(num_qubits)
             for dic in dic_list:
                 if dic["name"] == "reset":
@@ -1114,8 +1120,8 @@ class NoiseModel:
         # Check local readout errors are equal
         if sorted(self._local_readout_errors.keys()) != sorted(other._local_readout_errors.keys()):
             return False
-        for key in self._local_readout_errors:
-            if self._local_readout_errors[key] != other._local_readout_errors[key]:
+        for key, value in self._local_readout_errors.items():
+            if value != other._local_readout_errors[key]:
                 return False
         return True
 
@@ -1125,8 +1131,8 @@ class NoiseModel:
             other._default_quantum_errors.keys()
         ):
             return False
-        for key in self._default_quantum_errors:
-            if self._default_quantum_errors[key] != other._default_quantum_errors[key]:
+        for key, value in self._default_quantum_errors.items():
+            if value != other._default_quantum_errors[key]:
                 return False
         return True
 
@@ -1134,15 +1140,14 @@ class NoiseModel:
         """Check two noise models have equal local quantum errors"""
         if sorted(self._local_quantum_errors.keys()) != sorted(other._local_quantum_errors.keys()):
             return False
-        for key in self._local_quantum_errors:
-            inner_dict1 = self._local_quantum_errors[key]
+        for key, value in self._local_quantum_errors.items():
             inner_dict2 = other._local_quantum_errors[key]
-            if sorted(inner_dict1.keys()) != sorted(inner_dict2.keys()):
+            if sorted(value.keys()) != sorted(inner_dict2.keys()):
                 return False
-            for inner_key in inner_dict1:
-                if inner_dict1[inner_key] != inner_dict2[inner_key]:
+            for inner_key, inner_value in value.items():
+                if inner_value != inner_dict2[inner_key]:
                     return False
-            if self._local_quantum_errors[key] != other._local_quantum_errors[key]:
+            if value != other._local_quantum_errors[key]:
                 return False
         return True
 

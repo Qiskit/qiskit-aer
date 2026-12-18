@@ -13,6 +13,7 @@
 StatevectorSimulator Integration Tests
 """
 
+import unittest
 from ddt import ddt
 from numpy import exp, pi
 
@@ -24,7 +25,7 @@ from test.terra.reference import ref_1q_clifford
 from test.terra.reference import ref_unitary_gate
 from test.terra.reference import ref_diagonal_gate
 
-from qiskit import transpile
+from qiskit import transpile, __version__ as qiskit_version
 from qiskit_aer import StatevectorSimulator, AerError
 from test.terra.backends.simulator_test_case import SimulatorTestCase, supported_devices
 
@@ -105,6 +106,10 @@ class TestStatevectorSimulator(SimulatorTestCase):
     # ---------------------------------------------------------------------
     # Test conditional
     # ---------------------------------------------------------------------
+    @unittest.skipUnless(
+        qiskit_version.startswith("0.") or qiskit_version.startswith("1."),
+        reason="c_if support was removed in Qiskit >= 2.0",
+    )
     @supported_devices
     def test_conditional_gate_1bit(self, device):
         """Test conditional gates on 1-bit conditional register."""
@@ -116,6 +121,10 @@ class TestStatevectorSimulator(SimulatorTestCase):
         self.assertSuccess(result)
         self.compare_statevector(result, circuits, targets)
 
+    @unittest.skipUnless(
+        qiskit_version.startswith("0.") or qiskit_version.startswith("1."),
+        reason="c_if support was removed in Qiskit >= 2.0",
+    )
     @supported_devices
     def test_conditional_unitary_1bit(self, device):
         """Test conditional unitaries on 1-bit conditional register."""
@@ -123,12 +132,15 @@ class TestStatevectorSimulator(SimulatorTestCase):
         circuits = ref_conditionals.conditional_circuits_1bit(
             final_measure=False, conditional_type="unitary"
         )
-        circuits = transpile(circuits, backend, optimization_level=1)
         result = backend.run(circuits, shots=1).result()
         targets = ref_conditionals.conditional_statevector_1bit()
         self.assertSuccess(result)
         self.compare_statevector(result, circuits, targets)
 
+    @unittest.skipUnless(
+        qiskit_version.startswith("0.") or qiskit_version.startswith("1."),
+        reason="c_if support was removed in Qiskit >= 2.0",
+    )
     @supported_devices
     def test_conditional_gate_2bit(self, device):
         """Test conditional gates on 2-bit conditional register."""
@@ -140,6 +152,10 @@ class TestStatevectorSimulator(SimulatorTestCase):
         self.assertSuccess(result)
         self.compare_statevector(result, circuits, targets)
 
+    @unittest.skipUnless(
+        qiskit_version.startswith("0.") or qiskit_version.startswith("1."),
+        reason="c_if support was removed in Qiskit >= 2.0",
+    )
     @supported_devices
     def test_conditional_unitary_2bit(self, device):
         """Test conditional unitary on 2-bit conditional register."""
@@ -147,12 +163,15 @@ class TestStatevectorSimulator(SimulatorTestCase):
         circuits = ref_conditionals.conditional_circuits_2bit(
             final_measure=False, conditional_type="unitary"
         )
-        circuits = transpile(circuits, backend, optimization_level=1)
         result = backend.run(circuits, shots=1).result()
         targets = ref_conditionals.conditional_statevector_2bit()
         self.assertSuccess(result)
         self.compare_statevector(result, circuits, targets)
 
+    @unittest.skipUnless(
+        qiskit_version.startswith("0.") or qiskit_version.startswith("1."),
+        reason="c_if support was removed in Qiskit >= 2.0",
+    )
     @supported_devices
     def test_conditional_gate_64bit(self, device):
         """Test conditional gates on 64-bit conditional register."""
@@ -167,6 +186,10 @@ class TestStatevectorSimulator(SimulatorTestCase):
         self.assertSuccess(result)
         self.compare_statevector(result, circuits, targets)
 
+    @unittest.skipUnless(
+        qiskit_version.startswith("0.") or qiskit_version.startswith("1."),
+        reason="c_if support was removed in Qiskit >= 2.0",
+    )
     @supported_devices
     def test_conditional_unitary_64bit(self, device):
         """Test conditional unitary on 64-bit conditional register."""
@@ -175,12 +198,15 @@ class TestStatevectorSimulator(SimulatorTestCase):
         circuits = ref_conditionals.conditional_circuits_nbit(
             64, cases, final_measure=False, conditional_type="unitary"
         )
-        circuits = transpile(circuits, backend, optimization_level=1)
         result = backend.run(circuits, shots=1).result()
         targets = ref_conditionals.conditional_statevector_nbit(cases)
         self.assertSuccess(result)
         self.compare_statevector(result, circuits, targets)
 
+    @unittest.skipUnless(
+        qiskit_version.startswith("0.") or qiskit_version.startswith("1."),
+        reason="c_if support was removed in Qiskit >= 2.0",
+    )
     @supported_devices
     def test_conditional_gate_132bit(self, device):
         """Test conditional gates on 132-bit conditional register."""
@@ -195,6 +221,10 @@ class TestStatevectorSimulator(SimulatorTestCase):
         self.assertSuccess(result)
         self.compare_statevector(result, circuits, targets)
 
+    @unittest.skipUnless(
+        qiskit_version.startswith("0.") or qiskit_version.startswith("1."),
+        reason="c_if support was removed in Qiskit >= 2.0",
+    )
     @supported_devices
     def test_conditional_unitary_132bit(self, device):
         """Test conditional unitary on 132-bit conditional register."""
@@ -203,7 +233,6 @@ class TestStatevectorSimulator(SimulatorTestCase):
         circuits = ref_conditionals.conditional_circuits_nbit(
             132, cases, final_measure=False, conditional_type="unitary"
         )
-        circuits = transpile(circuits, backend, optimization_level=1)
         result = backend.run(circuits, shots=1).result()
         targets = ref_conditionals.conditional_statevector_nbit(cases)
         self.assertSuccess(result)
@@ -217,7 +246,6 @@ class TestStatevectorSimulator(SimulatorTestCase):
         """Test simulation with unitary gate circuit instructions."""
         backend = self.backend(device=device)
         circuits = ref_unitary_gate.unitary_gate_circuits_deterministic(final_measure=False)
-        circuits = transpile(circuits, backend, optimization_level=1)
         result = backend.run(circuits, shots=1).result()
         targets = ref_unitary_gate.unitary_gate_statevector_deterministic()
         self.assertSuccess(result)
@@ -228,7 +256,6 @@ class TestStatevectorSimulator(SimulatorTestCase):
         """Test simulation with unitary gate circuit instructions."""
         backend = self.backend(device=device)
         circuits = ref_unitary_gate.unitary_gate_circuits_deterministic(final_measure=False)
-        circuits = transpile(circuits, backend, optimization_level=1)
         result = backend.run(circuits, shots=1).result()
         targets = ref_unitary_gate.unitary_gate_statevector_deterministic()
         self.assertSuccess(result)
@@ -239,7 +266,6 @@ class TestStatevectorSimulator(SimulatorTestCase):
         """Test simulation with diagonal gate circuit instructions."""
         backend = self.backend(device=device)
         circuits = ref_diagonal_gate.diagonal_gate_circuits_deterministic(final_measure=False)
-        circuits = transpile(circuits, backend, optimization_level=1)
         result = backend.run(circuits, shots=1).result()
         targets = ref_diagonal_gate.diagonal_gate_statevector_deterministic()
         self.assertSuccess(result)

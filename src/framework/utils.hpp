@@ -28,8 +28,11 @@
 #include <intrin.h>
 #endif
 
-#if defined(__linux__) || defined(__APPLE__)
+#if defined(__linux__)
 #include <unistd.h>
+#elif defined(__APPLE__)
+#include <sys/sysctl.h>
+#include <sys/types.h>
 #elif defined(_WIN64) || defined(_WIN32)
 // This is needed because windows.h redefine min()/max() so interferes with
 // std::min/max
@@ -600,7 +603,6 @@ void split(const matrix<T> &A, matrix<T> &B, matrix<T> &C, uint_t axis) {
     throw std::invalid_argument("Utils::split: axis must be 0 or 1");
   }
   size_t rows = A.GetRows(), cols = A.GetColumns();
-  matrix<T> temp = A;
   if (axis == 0) {
     if (rows % 2 != 0) {
       throw std::invalid_argument("Utils::split: can't split matrix A by rows");
@@ -1030,7 +1032,7 @@ std::string &format_hex_inplace(std::string &hex) {
   if (prefix != "0x")
     hex = "0x" + hex;
   // delete leading zeros Eg 0x001 -> 0x1
-  hex.erase(2, std::min(hex.find_first_not_of("0", 2) - 2, hex.size() - 3));
+  hex.erase(2, std::min(hex.find_first_not_of('0', 2) - 2, hex.size() - 3));
   return hex;
 }
 
@@ -1267,13 +1269,16 @@ uint_t (*popcount)(uint_t) = is_avx2_supported() ? &_instrinsic_weight
 bool (*hamming_parity)(uint_t) = &_naive_parity;
 uint_t (*popcount)(uint_t) = &_naive_weight;
 #endif
-
+size_t get_system_memory_mb();
 size_t get_system_memory_mb() {
   size_t total_physical_memory = 0;
-#if defined(__linux__) || defined(__APPLE__)
+#if defined(__linux__)
   size_t pages = (size_t)sysconf(_SC_PHYS_PAGES);
   size_t page_size = (size_t)sysconf(_SC_PAGE_SIZE);
   total_physical_memory = pages * page_size;
+#elif defined(__APPLE__)
+  size_t len = sizeof(total_physical_memory);
+  sysctlbyname("hw.memsize", &total_physical_memory, &len, NULL, 0);
 #elif defined(_WIN64) || defined(_WIN32)
   MEMORYSTATUSEX status;
   status.dwLength = sizeof(status);
@@ -1310,6 +1315,30 @@ double apply_omp_parallel_for_reduction(bool enabled, int_t i_begin,
                                         int_t i_end, Lambda &func,
                                         int nthreads = 0) {
   double val = 0.0;
+  if (enabled) {
+    if (nthreads > 0) {
+#pragma omp parallel for reduction(+ : val) num_threads(nthreads)
+      for (int_t i = i_begin; i < i_end; i++)
+        val += func(i);
+    } else {
+#pragma omp parallel for reduction(+ : val)
+      for (int_t i = i_begin; i < i_end; i++)
+        val += func(i);
+    }
+  } else {
+    for (int_t i = i_begin; i < i_end; i++)
+      val += func(i);
+  }
+  return val;
+}
+
+// apply OpenMP parallel loop to lambda function and return reduced integer if
+// enabled
+template <typename Lambda>
+int apply_omp_parallel_for_reduction_int(bool enabled, int_t i_begin,
+                                         int_t i_end, Lambda &func,
+                                         int nthreads = 0) {
+  int val = 0;
   if (enabled) {
     if (nthreads > 0) {
 #pragma omp parallel for reduction(+ : val) num_threads(nthreads)

@@ -50,7 +50,7 @@ public:
   //-----------------------------------------------------------------------
 
   // Return the string name of the class
-#ifdef AER_THRUST_CUDA
+#ifdef AER_THRUST_GPU
   static std::string name() { return "unitary_gpu"; }
 #else
   static std::string name() { return "unitary_thrust"; }
@@ -81,6 +81,14 @@ public:
 
   // Initializes the current vector so that all qubits are in the |0> state.
   void initialize();
+
+  // initialize from existing state (copy)
+  void initialize(const UnitaryMatrixThrust<data_t> &obj) {
+    BaseVector::initialize(obj);
+    num_qubits_ = obj.num_qubits_;
+    rows_ = obj.rows_;
+    identity_threshold_ = obj.identity_threshold_;
+  }
 
   // Initializes the vector to a custom initial state.
   // If the length of the statevector does not match the number of qubits
@@ -204,13 +212,11 @@ UnitaryMatrixThrust<data_t>::copy_to_matrix() const {
 
   cvector_t<data_t> qreg = BaseVector::vector();
 
-  int_t i;
-  uint_t irow, icol;
-#pragma omp parallel for private(                                              \
-    i, irow, icol) if (BaseVector::num_qubits_ > BaseVector::omp_threshold_ && \
-                       BaseVector::omp_threads_ > 1)                           \
+#pragma omp parallel for if (BaseVector::num_qubits_ >                         \
+                                 BaseVector::omp_threshold_ &&                 \
+                             BaseVector::omp_threads_ > 1)                     \
     num_threads(BaseVector::omp_threads_)
-  for (i = 0; i < csize; i++) {
+  for (int_t i = 0; i < (int_t)csize; i++) {
     ret[i] = qreg[i];
   }
   return ret;

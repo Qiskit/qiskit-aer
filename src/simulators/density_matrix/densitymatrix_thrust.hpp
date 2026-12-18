@@ -38,6 +38,7 @@ public:
   // Parent class aliases
   using BaseVector = QubitVectorThrust<data_t>;
   using BaseMatrix = UnitaryMatrixThrust<data_t>;
+  using BaseVector::probabilities;
 
   //-----------------------------------------------------------------------
   // Constructors and Destructor
@@ -51,7 +52,7 @@ public:
   //-----------------------------------------------------------------------
 
   // Return the string name of the class
-#ifdef AER_THRUST_CUDA
+#ifdef AER_THRUST_GPU
   static std::string name() { return "density_matrix_gpu"; }
 #else
   static std::string name() { return "density_matrix_thrust"; }
@@ -60,6 +61,11 @@ public:
 
   // Initializes the current vector so that all qubits are in the |0> state.
   void initialize();
+
+  // initialize from existing state (copy)
+  void initialize(const DensityMatrixThrust<data_t> &obj) {
+    BaseMatrix::initialize(obj);
+  }
 
   // Initializes the vector to a custom initial state.
   // The vector can be either a statevector or a vectorized density matrix
@@ -444,9 +450,9 @@ public:
 template <typename data_t>
 class DensityDiagMatMultNxN : public Chunk::GateFuncBase<data_t> {
 protected:
-  int nqubits_;
-  int total_bits_;
-  int chunk_bits_;
+  uint_t nqubits_;
+  uint_t total_bits_;
+  uint_t chunk_bits_;
 
 public:
   DensityDiagMatMultNxN(const reg_t &qb, int total, int chunk) {
@@ -536,7 +542,7 @@ public:
     offset_ = 1ull << qubits[qubits.size() - 1];
     offset_sp_ = 1ull << (qubits[qubits.size() - 1] + chunk_qubits_);
     cmask_ = 0;
-    for (int i = 0; i < qubits.size() - 1; i++)
+    for (uint_t i = 0; i < qubits.size() - 1; i++)
       cmask_ |= (1ull << qubits[i]);
     enable_batch_ = batch;
   }
@@ -624,7 +630,7 @@ public:
     offset_ = 1ull << qubits[qubits.size() - 1];
     offset_sp_ = 1ull << (qubits[qubits.size() - 1] + chunk_qubits_);
     cmask_ = 0;
-    for (int i = 0; i < qubits.size() - 1; i++)
+    for (uint_t i = 0; i < qubits.size() - 1; i++)
       cmask_ |= (1ull << qubits[i]);
     enable_batch_ = batch;
   }
@@ -1076,7 +1082,7 @@ public:
     vec = this->data_;
 
     idx_vec = ((i << 1) & mask_u_) | (i & mask_l_);
-    idx_mat = idx_vec ^ x_mask_ + rows_ * idx_vec;
+    idx_mat = (idx_vec ^ x_mask_) + rows_ * idx_vec;
 
     q0 = vec[idx_mat];
     q0 = 2 * phase_ * q0;
@@ -1153,7 +1159,7 @@ public:
 
     vec = this->data_;
 
-    idx_mat = i ^ x_mask_ + rows_ * i;
+    idx_mat = (i ^ x_mask_) + rows_ * i;
 
     q0 = vec[idx_mat];
     q0 = phase_ * q0;
@@ -1275,12 +1281,13 @@ reg_t DensityMatrixThrust<data_t>::sample_measure(
     const std::vector<double> &rnds) const {
   uint_t count = 1;
   if (!BaseVector::multi_chunk_distribution_) {
-    if (BaseVector::enable_batch_ && BaseVector::chunk_.pos() != 0) {
-      return reg_t(); // first chunk execute all in batch
+    if (BaseVector::enable_batch_) {
+      if (BaseVector::chunk_.pos() != 0)
+        return reg_t(); // first chunk execute all in batch
+      else
+        count = BaseVector::chunk_.container()->num_chunks();
     }
-    count = BaseVector::chunk_.container()->num_chunks();
   }
-
   uint_t nrows = BaseMatrix::num_rows();
 
 #ifdef AER_DEBUG
@@ -1347,7 +1354,7 @@ template <typename data_t>
 void DensityMatrixThrust<data_t>::apply_batched_measure(
     const reg_t &qubits, std::vector<RngEngine> &rng, const reg_t &cmemory,
     const reg_t &cregs) {
-  const int_t DIM = 1 << qubits.size();
+  const uint_t DIM = 1 << qubits.size();
   uint_t i, count = 1;
   if (BaseVector::enable_batch_) {
     if (BaseVector::chunk_.pos() != 0) {
@@ -1497,7 +1504,7 @@ void DensityMatrixThrust<data_t>::apply_reset(const reg_t &qubits) {
   auto qubits_sorted = qubits;
   std::sort(qubits_sorted.begin(), qubits_sorted.end());
 
-  for (int_t i = 0; i < qubits.size(); i++) {
+  for (uint_t i = 0; i < qubits.size(); i++) {
     qubits_sorted.push_back(qubits[i]);
   }
   BaseVector::chunk_.StoreUintParams(qubits_sorted);

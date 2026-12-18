@@ -45,6 +45,9 @@ public:
   Clifford() = default;
   explicit Clifford(const uint64_t nqubit);
 
+  // initialize from existing state (copy)
+  void initialize(const Clifford &obj);
+
   //-----------------------------------------------------------------------
   // Utility functions
   //-----------------------------------------------------------------------
@@ -222,6 +225,17 @@ void Clifford::initialize(uint64_t nq) {
   // Add phases
   destabilizer_phases_.setLength(nq);
   stabilizer_phases_.setLength(nq);
+}
+
+void Clifford::initialize(const Clifford &obj) {
+  destabilizer_table_ = obj.destabilizer_table_;
+  stabilizer_table_ = obj.stabilizer_table_;
+  destabilizer_phases_ = obj.destabilizer_phases_;
+  stabilizer_phases_ = obj.stabilizer_phases_;
+  num_qubits_ = obj.num_qubits_;
+  omp_threads_ = obj.omp_threads_;
+  omp_threshold_ = obj.omp_threshold_;
+  json_chop_threshold_ = obj.json_chop_threshold_;
 }
 
 //------------------------------------------------------------------------------
@@ -408,7 +422,6 @@ bool Clifford::measure_and_update(const uint64_t qubit,
   auto anticom = z_anticommuting(qubit);
 
   int nid = omp_get_num_threads();
-
   if (anticom.first) {
     bool outcome = (randint == 1);
     auto row = anticom.second;
@@ -418,7 +431,7 @@ bool Clifford::measure_and_update(const uint64_t qubit,
     auto measure_non_determinisitic_func = [this, rS, row,
                                             qubit](AER::int_t i) {
       uint64_t row_mask = ~0ull;
-      if ((row >> destabilizer_phases_.BLOCK_BITS) == i)
+      if ((row >> destabilizer_phases_.BLOCK_BITS) == (uint_t)i)
         row_mask ^= (1ull << (row & destabilizer_phases_.BLOCK_MASK));
 
       uint64_t d_mask = row_mask & destabilizer_table_[qubit].X(i);
@@ -443,9 +456,8 @@ bool Clifford::measure_and_update(const uint64_t qubit,
 
           t0 = rX & destabilizer_table_[q].Z(i);
           t1 = rZ ^ destabilizer_table_[q].X(i);
-          t1 ^= t0;
 
-          d1 ^= (t0 & d0);
+          d1 ^= (t0 & (~d0));
           d0 ^= t0;
           d1 ^= (t0 & t1);
 
@@ -462,9 +474,8 @@ bool Clifford::measure_and_update(const uint64_t qubit,
 
           t0 = rX & stabilizer_table_[q].Z(i);
           t1 = rZ ^ stabilizer_table_[q].X(i);
-          t1 ^= t0;
 
-          s1 ^= (t0 & s0);
+          s1 ^= (t0 & (~s0));
           s0 ^= t0;
           s1 ^= (t0 & t1);
 
@@ -501,128 +512,80 @@ bool Clifford::measure_and_update(const uint64_t qubit,
     return outcome;
   } else {
     // Deterministic outcome
-    bool outcome = false;
-    Pauli::Pauli<BV::BinaryVector> accum(num_qubits_);
-    uint64_t blocks = destabilizer_phases_.blockLength();
+    uint_t outcome = 0;
+    uint_t blocks = destabilizer_phases_.blockLength();
 
-    if (blocks < 2) {
-      for (uint64_t i = 0; i < num_qubits_; i++) {
-        if (destabilizer_table_[qubit].X[i]) {
-          bool b0 = false, b1 = false;
-          for (size_t q = 0; q < num_qubits_; q++) {
-            bool t0, t1, add;
-            bool accumX = accum.X[q];
-            bool accumZ = accum.Z[q];
+    auto measure_determinisitic_func = [this, blocks, qubit](AER::int_t q) {
+      uint_t accumX = 0;
+      uint_t accumZ = 0;
+      uint_t exponent_l = 0ull;
+      uint_t exponent_h = 0ull;
+      bool accumX_prev = false;
+      bool accumZ_prev = false;
 
-            t0 = accumX & stabilizer_table_[q].Z[i];
-            t1 = accumZ ^ stabilizer_table_[q].X[i];
+      for (uint_t ib = 0; ib < blocks; ib++) {
+        uint_t tl, th, add;
+        uint_t destabilizer_mask = destabilizer_table_[qubit].X(ib);
 
-            b1 ^= (t0 & b0);
-            b0 ^= t0;
-            b1 ^= (t0 & t1);
+        uint_t sX = stabilizer_table_[q].X(ib) & destabilizer_mask;
+        uint_t sZ = stabilizer_table_[q].Z(ib) & destabilizer_mask;
 
-            t0 = stabilizer_table_[q].X[i] & accumZ;
-            t1 = stabilizer_table_[q].Z[i] ^ accumX;
-            t1 ^= t0;
+        // accumulate for 64 bits block
+        accumX = sX ^ (uint_t)accumX_prev;
+        accumZ = sZ ^ (uint_t)accumZ_prev;
+        accumX ^= (accumX << 1);
+        accumZ ^= (accumZ << 1);
+        accumX ^= (accumX << 2);
+        accumZ ^= (accumZ << 2);
+        accumX ^= (accumX << 4);
+        accumZ ^= (accumZ << 4);
+        accumX ^= (accumX << 8);
+        accumZ ^= (accumZ << 8);
+        accumX ^= (accumX << 16);
+        accumZ ^= (accumZ << 16);
+        accumX ^= (accumX << 32);
+        accumZ ^= (accumZ << 32);
+        // store for next iteration
+        accumX_prev = ((accumX >> 63) & 1) != 0;
+        accumZ_prev = ((accumZ >> 63) & 1) != 0;
+        // correct for this iteration
+        accumX ^= sX;
+        accumZ ^= sZ;
+        accumX &= destabilizer_mask;
+        accumZ &= destabilizer_mask;
 
-            b1 ^= (t0 & b0);
-            b0 ^= t0;
-            b1 ^= (t0 & t1);
+        tl = accumX & sZ;
+        th = accumZ ^ sX;
 
-            accum.X.setValue(stabilizer_table_[q].X[i] ^ accum.X[q], q);
-            accum.Z.setValue(stabilizer_table_[q].Z[i] ^ accum.Z[q], q);
-          }
-          b1 ^= (stabilizer_phases_[i] ^ outcome);
+        add = tl & exponent_l;
+        exponent_l ^= tl;
+        exponent_h ^= add;
+        exponent_h ^= (tl & th);
 
-          if (b0) {
-            throw std::runtime_error("Clifford: rowsum error");
-          }
-          outcome = b1;
-        }
+        tl = sX & accumZ;
+        th = sZ ^ accumX;
+
+        add = tl & (~exponent_l);
+        exponent_l ^= tl;
+        exponent_h ^= add;
+        exponent_h ^= (tl & th);
       }
-    } else {
-      uint64_t blockSize = destabilizer_phases_.blockSize();
+      // convert 2-bits x 64 integer into bit count here
+      return AER::Utils::popcount(exponent_h) * 2 +
+             AER::Utils::popcount(exponent_l);
+    };
 
-      // loop for cache blocking
-      for (uint64_t ii = 0; ii < blocks; ii++) {
-        uint64_t destabilizer_mask = destabilizer_table_[qubit].X(ii);
-        if (destabilizer_mask == 0)
-          continue;
+    outcome = AER::Utils::apply_omp_parallel_for_reduction_int(
+        (num_qubits_ > omp_threshold_ && omp_threads_ > 1 && nid == 1), 0,
+        num_qubits_, measure_determinisitic_func, omp_threads_);
 
-        uint64_t exponent_l = 0;
-        uint64_t exponent_lc = 0;
-        uint64_t exponent_h = 0;
-
-        auto measure_determinisitic_func =
-            [this, &accum, &exponent_l, &exponent_lc, &exponent_h, blocks,
-             blockSize, destabilizer_mask, ii](AER::int_t qq) {
-              uint64_t qs = qq * blockSize;
-              uint64_t qe = qs + blockSize;
-              if (qe > num_qubits_)
-                qe = num_qubits_;
-
-              uint64_t local_exponent_l = 0;
-              uint64_t local_exponent_h = 0;
-
-              for (uint64_t q = qs; q < qe; q++) {
-                uint64_t sX = stabilizer_table_[q].X(ii);
-                uint64_t sZ = stabilizer_table_[q].Z(ii);
-
-                // set accum for this block
-                uint64_t accumX = destabilizer_mask & sX;
-                uint64_t accumZ = destabilizer_mask & sZ;
-                for (int b = 1; b < blockSize; b *= 2) {
-                  accumX ^= (accumX << b);
-                  accumZ ^= (accumZ << b);
-                }
-                accumX ^= (0ull - (uint64_t)accum.X[q]);
-                accumZ ^= (0ull - (uint64_t)accum.Z[q]);
-                accum.X.setValue((accumX >> (blockSize - 1)), q);
-                accum.Z.setValue((accumZ >> (blockSize - 1)), q);
-
-                accumX ^= sX;
-                accumZ ^= sZ;
-
-                // exponents for this block
-                uint64_t t0, t1;
-
-                t0 = accumX & sZ;
-                t1 = accumZ ^ sX;
-
-                local_exponent_h ^= (t0 & local_exponent_l);
-                local_exponent_l ^= t0;
-                local_exponent_h ^= (t0 & t1);
-
-                t0 = sX & accumZ;
-                t1 = sZ ^ accumX;
-                t1 ^= t0;
-
-                local_exponent_h ^= (t0 & local_exponent_l);
-                local_exponent_l ^= t0;
-                local_exponent_h ^= (t0 & t1);
-              }
-
-#pragma omp atomic
-              exponent_lc |= local_exponent_l;
-#pragma omp atomic
-              exponent_l ^= local_exponent_l;
-#pragma omp atomic
-              exponent_h ^= local_exponent_h;
-            };
-        AER::Utils::apply_omp_parallel_for(
-            (num_qubits_ > omp_threshold_ && omp_threads_ > 1 && nid == 1), 0,
-            blocks, measure_determinisitic_func, omp_threads_);
-
-        exponent_h ^=
-            (exponent_lc ^
-             exponent_l); // if exponent_l is 0 and any of local_exponent_l is
-                          // 1, then flip exponent_h
-
-        exponent_h ^= (stabilizer_phases_(ii) & destabilizer_mask);
-        outcome ^= ((AER::Utils::popcount(exponent_h) & 1) != 0);
-      }
+    uint_t stab_h = 0ull;
+    for (uint_t ib = 0; ib < blocks; ib++) {
+      stab_h ^= (destabilizer_table_[qubit].X(ib) & stabilizer_phases_(ib));
     }
-    return outcome;
+    outcome += AER::Utils::popcount(stab_h) * 2;
+
+    return ((outcome & 3) == 2);
   }
 }
 

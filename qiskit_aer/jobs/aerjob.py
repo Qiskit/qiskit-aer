@@ -15,27 +15,31 @@
 """This module implements the job class used for AerBackend objects."""
 
 import logging
-import warnings
 
 from qiskit.providers import JobV1 as Job
 from qiskit.providers import JobStatus, JobError
-from .utils import DEFAULT_EXECUTOR, requires_submit
+
+# Import the module (not ``DEFAULT_EXECUTOR`` itself) so that ``utils.DEFAULT_EXECUTOR`` is
+# looked up at use time. ``utils`` replaces the executor in forked children (its worker thread
+# does not survive ``os.fork()``), and a name imported with ``from .utils import ...`` would
+# keep pointing at the stale executor.
+from . import utils
+from .utils import requires_submit
 
 LOGGER = logging.getLogger(__name__)
 
 
 class AerJob(Job):
-    """AerJob class for Qiskit Aer Simulators."""
+    """AerJob class for Aer Simulators."""
 
     def __init__(
         self,
         backend,
         job_id,
         fn,
-        qobj=None,
         circuits=None,
-        noise_model=None,
-        config=None,
+        parameter_binds=None,
+        run_options=None,
         executor=None,
     ):
         """Initializes the asynchronous job.
@@ -46,14 +50,10 @@ class AerJob(Job):
             fn(function): a callable function to execute qobj on backend.
                 This should usually be a bound :meth:`AerBackend._run()` method,
                 with the signature `(qobj: QasmQobj, job_id: str) -> Result`.
-            qobj(QasmQobj): qobj to execute
             circuits(list of QuantumCircuit): circuits to execute.
-                If `qobj` is set, this argument is ignored.
-            noise_model(NoiseModel): noise_model to execute.
-                If `qobj` is set, this argument is ignored.
-            config(dict): configuration to execute.
-                If `qobj` is set, this argument is ignored.
-            executor(ThreadPoolExecutor or dask.distributed.client):
+            parameter_binds(list): parameters for circuits.
+            run_options(dict): run_options to execute.
+            executor(ThreadPoolExecutor):
                 The executor to be used to submit the job.
 
         Raises:
@@ -61,19 +61,10 @@ class AerJob(Job):
         """
         super().__init__(backend, job_id)
         self._fn = fn
-        if qobj:
-            self._qobj = qobj
-            self._circuits = None
-            self._noise_model = None
-            self._config = None
-        elif circuits:
-            self._qobj = None
-            self._circuits = circuits
-            self._noise_model = noise_model
-            self._config = config
-        else:
-            raise JobError("AerJob needs a qobj or circuits")
-        self._executor = executor or DEFAULT_EXECUTOR
+        self._circuits = circuits
+        self._parameter_binds = parameter_binds
+        self._run_options = run_options
+        self._executor = executor or utils.DEFAULT_EXECUTOR
         self._future = None
 
     def submit(self):
@@ -86,12 +77,9 @@ class AerJob(Job):
         """
         if self._future is not None:
             raise JobError("Aer job has already been submitted.")
-        if self._qobj:
-            self._future = self._executor.submit(self._fn, self._qobj, self._job_id)
-        else:
-            self._future = self._executor.submit(
-                self._fn, self._circuits, self._noise_model, self._config, self._job_id
-            )
+        self._future = self._executor.submit(
+            self._fn, self._circuits, self._parameter_binds, self._run_options, self._job_id
+        )
 
     @requires_submit
     def result(self, timeout=None):
@@ -147,22 +135,6 @@ class AerJob(Job):
     def backend(self):
         """Return the instance of the backend used for this job."""
         return self._backend
-
-    def qobj(self):
-        """Return the Qobj submitted for this job.
-
-        Returns:
-            Qobj: the Qobj submitted for this job.
-        """
-        warnings.warn(
-            "`AerJob.qobj() is deprecated as of qiskit-aer 0.12.0`. "
-            "Using a qobj for `backend.run()` is deprecated as of qiskit-aer 0.9.0"
-            " and will be removed no sooner than 3 months from that release"
-            " date. Once it is removed, this `qobj()` returns always `None`.",
-            DeprecationWarning,
-            stacklevel=2,
-        )
-        return self._qobj
 
     def circuits(self):
         """Return the list of QuantumCircuit submitted for this job.

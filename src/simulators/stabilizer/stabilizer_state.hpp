@@ -29,19 +29,46 @@ namespace Stabilizer {
 //============================================================================
 using OpType = Operations::OpType;
 
+// clang-format off
 // OpSet of supported instructions
 const Operations::OpSet StateOpSet(
     // Op types
-    {OpType::gate, OpType::measure, OpType::reset, OpType::barrier,
-     OpType::bfunc, OpType::qerror_loc, OpType::roerror, OpType::save_expval,
-     OpType::save_expval_var, OpType::save_probs, OpType::save_probs_ket,
-     OpType::save_amps_sq, OpType::save_stabilizer, OpType::save_clifford,
-     OpType::save_state, OpType::set_stabilizer, OpType::jump, OpType::mark},
+    { OpType::gate,             OpType::measure,        OpType::reset,
+      OpType::barrier,          OpType::bfunc,          OpType::qerror_loc,
+      OpType::roerror,          OpType::save_expval,    OpType::save_expval_var,
+      OpType::save_probs,       OpType::save_probs_ket, OpType::save_amps_sq,
+      OpType::save_stabilizer,  OpType::save_clifford,  OpType::save_state, 
+      OpType::set_stabilizer,   OpType::jump, OpType::mark,
+     OpType::store},
     // Gates
     {"CX", "cx", "cy", "cz", "swap", "id", "x", "y", "z", "h", "s", "sdg", "sx",
-     "sxdg", "delay", "pauli"});
+     "sxdg", "delay", "pauli", "ecr", "rz", "rx", "ry", "rzz", "rxx", "ryy", "rzx"});
+// clang-format on
 
-enum class Gates { id, x, y, z, h, s, sdg, sx, sxdg, cx, cy, cz, swap, pauli };
+enum class Gates {
+  id,
+  x,
+  y,
+  z,
+  h,
+  s,
+  sdg,
+  sx,
+  sxdg,
+  cx,
+  cy,
+  cz,
+  swap,
+  pauli,
+  ecr,
+  rz,
+  rx,
+  ry,
+  rzz,
+  rxx,
+  ryy,
+  rzx
+};
 
 //============================================================================
 // Stabilizer Table state class
@@ -82,8 +109,11 @@ public:
 
   // Sample n-measurement outcomes without applying the measure operation
   // to the system state
-  virtual std::vector<reg_t> sample_measure(const reg_t &qubits, uint_t shots,
-                                            RngEngine &rng) override;
+  virtual std::vector<SampleVector>
+  sample_measure(const reg_t &qubits, uint_t shots, RngEngine &rng) override;
+
+  bool
+  validate_parameters(const std::vector<Operations::Op> &ops) const override;
 
 protected:
   //-----------------------------------------------------------------------
@@ -180,13 +210,21 @@ const stringmap_t<Gates> State::gateset_({
     {"h", Gates::h},       // Hadamard gate (X + Z / sqrt(2))
     {"sx", Gates::sx},     // Sqrt X gate.
     {"sxdg", Gates::sxdg}, // Inverse Sqrt X gate.
+    {"rz", Gates::rz},     // RZ gate (only support k * pi/2 cases)
+    {"rx", Gates::rx},     // RX gate (only support k * pi/2 cases)
+    {"ry", Gates::ry},     // RY gate (only support k * pi/2 cases)
     // Two-qubit gates
-    {"CX", Gates::cx},      // Controlled-X gate (CNOT)
-    {"cx", Gates::cx},      // Controlled-X gate (CNOT),
-    {"cy", Gates::cy},      // Controlled-Y gate
-    {"cz", Gates::cz},      // Controlled-Z gate
-    {"swap", Gates::swap},  // SWAP gate
-    {"pauli", Gates::pauli} // Pauli gate
+    {"CX", Gates::cx},       // Controlled-X gate (CNOT)
+    {"cx", Gates::cx},       // Controlled-X gate (CNOT),
+    {"cy", Gates::cy},       // Controlled-Y gate
+    {"cz", Gates::cz},       // Controlled-Z gate
+    {"swap", Gates::swap},   // SWAP gate
+    {"pauli", Gates::pauli}, // Pauli gate
+    {"ecr", Gates::ecr},     // ECR gate
+    {"rzz", Gates::rzz},     // RZZ gate (only support k * pi/2 cases)
+    {"rxx", Gates::rxx},     // RXX gate (only support k * pi/2 cases)
+    {"ryy", Gates::ryy},     // RYY gate (only support k * pi/2 cases)
+    {"rzx", Gates::rzx},     // RZX gate (only support k * pi/2 cases)
 });
 
 //============================================================================
@@ -226,6 +264,10 @@ void State::set_config(const Config &config) {
   // Load max snapshot qubit size and set hard limit of 64 qubits.
   max_qubits_snapshot_probs_ = config.stabilizer_max_snapshot_probabilities;
   max_qubits_snapshot_probs_ = std::max<uint_t>(max_qubits_snapshot_probs_, 64);
+}
+
+bool State::validate_parameters(const std::vector<Operations::Op> &ops) const {
+  return QuantumState::validate_clifford_angles(ops);
 }
 
 //=========================================================================
@@ -281,6 +323,7 @@ void State::apply_op(const Operations::Op &op, ExperimentResult &result,
 }
 
 void State::apply_gate(const Operations::Op &op) {
+  int_t pi2;
   // Check Op is supported by State
   auto it = gateset_.find(op.name);
   if (it == gateset_.end())
@@ -341,6 +384,152 @@ void State::apply_gate(const Operations::Op &op) {
     break;
   case Gates::pauli:
     apply_pauli(op.qubits, op.string_params[0]);
+    break;
+  case Gates::ecr:
+    BaseState::qreg_.append_s(op.qubits[0]);
+    BaseState::qreg_.append_z(op.qubits[1]);
+    BaseState::qreg_.append_s(op.qubits[1]);
+    BaseState::qreg_.append_h(op.qubits[1]);
+    BaseState::qreg_.append_z(op.qubits[1]);
+    BaseState::qreg_.append_s(op.qubits[1]);
+    BaseState::qreg_.append_cx(op.qubits[0], op.qubits[1]);
+    BaseState::qreg_.append_x(op.qubits[0]);
+    break;
+  case Gates::rz:
+    pi2 = (int_t)std::round(std::real(op.params[0]) * 2.0 / M_PI) & 3;
+    if (pi2 == 1) {
+      // S
+      BaseState::qreg_.append_s(op.qubits[0]);
+    } else if (pi2 == 2) {
+      // Z
+      BaseState::qreg_.append_z(op.qubits[0]);
+    } else if (pi2 == 3) {
+      // Sdg
+      BaseState::qreg_.append_z(op.qubits[0]);
+      BaseState::qreg_.append_s(op.qubits[0]);
+    }
+    break;
+  case Gates::rx:
+    // RX(theta) = H RZ(theta) H
+    pi2 = (int_t)std::round(std::real(op.params[0]) * 2.0 / M_PI) & 3;
+    if (pi2 == 1) {
+      // H S H = SX
+      BaseState::qreg_.append_h(op.qubits[0]);
+      BaseState::qreg_.append_s(op.qubits[0]);
+      BaseState::qreg_.append_h(op.qubits[0]);
+    } else if (pi2 == 2) {
+      // H Z H = X
+      BaseState::qreg_.append_x(op.qubits[0]);
+    } else if (pi2 == 3) {
+      // H Sdg H = SXdg
+      BaseState::qreg_.append_h(op.qubits[0]);
+      BaseState::qreg_.append_z(op.qubits[0]);
+      BaseState::qreg_.append_s(op.qubits[0]);
+      BaseState::qreg_.append_h(op.qubits[0]);
+    }
+    break;
+  case Gates::ry:
+    // RY Clifford action: pi2=1 is X*H, pi2=2 is Y, pi2=3 is H*X
+    pi2 = (int_t)std::round(std::real(op.params[0]) * 2.0 / M_PI) & 3;
+    if (pi2 == 1) {
+      BaseState::qreg_.append_h(op.qubits[0]);
+      BaseState::qreg_.append_x(op.qubits[0]);
+    } else if (pi2 == 2) {
+      BaseState::qreg_.append_y(op.qubits[0]);
+    } else if (pi2 == 3) {
+      BaseState::qreg_.append_x(op.qubits[0]);
+      BaseState::qreg_.append_h(op.qubits[0]);
+    }
+    break;
+  case Gates::rzz:
+    // RZZ(theta) = CX (I x RZ(theta)) CX
+    pi2 = (int_t)std::round(std::real(op.params[0]) * 2.0 / M_PI) & 3;
+    if (pi2 == 1) {
+      // CX (I x S) CX
+      BaseState::qreg_.append_cx(op.qubits[0], op.qubits[1]);
+      BaseState::qreg_.append_s(op.qubits[1]);
+      BaseState::qreg_.append_cx(op.qubits[0], op.qubits[1]);
+    } else if (pi2 == 2) {
+      // CX (I x Z) CX
+      BaseState::qreg_.append_cx(op.qubits[0], op.qubits[1]);
+      BaseState::qreg_.append_z(op.qubits[1]);
+      BaseState::qreg_.append_cx(op.qubits[0], op.qubits[1]);
+    } else if (pi2 == 3) {
+      // CX (I x Sdg) CX
+      BaseState::qreg_.append_cx(op.qubits[0], op.qubits[1]);
+      BaseState::qreg_.append_z(op.qubits[1]);
+      BaseState::qreg_.append_s(op.qubits[1]);
+      BaseState::qreg_.append_cx(op.qubits[0], op.qubits[1]);
+    }
+    break;
+  case Gates::rxx:
+    // RXX(theta) = (H x H) RZZ(theta) (H x H)
+    pi2 = (int_t)std::round(std::real(op.params[0]) * 2.0 / M_PI) & 3;
+    if (pi2 != 0) {
+      BaseState::qreg_.append_h(op.qubits[0]);
+      BaseState::qreg_.append_h(op.qubits[1]);
+      BaseState::qreg_.append_cx(op.qubits[0], op.qubits[1]);
+      if (pi2 == 1) {
+        BaseState::qreg_.append_s(op.qubits[1]);
+      } else if (pi2 == 2) {
+        BaseState::qreg_.append_z(op.qubits[1]);
+      } else {
+        BaseState::qreg_.append_z(op.qubits[1]);
+        BaseState::qreg_.append_s(op.qubits[1]);
+      }
+      BaseState::qreg_.append_cx(op.qubits[0], op.qubits[1]);
+      BaseState::qreg_.append_h(op.qubits[0]);
+      BaseState::qreg_.append_h(op.qubits[1]);
+    }
+    break;
+  case Gates::ryy:
+    // RYY(theta) = (S x S)(H x H) RZZ(theta) (H x H)(Sdg x Sdg)
+    pi2 = (int_t)std::round(std::real(op.params[0]) * 2.0 / M_PI) & 3;
+    if (pi2 != 0) {
+      // Sdg on both qubits
+      BaseState::qreg_.append_z(op.qubits[0]);
+      BaseState::qreg_.append_s(op.qubits[0]);
+      BaseState::qreg_.append_z(op.qubits[1]);
+      BaseState::qreg_.append_s(op.qubits[1]);
+      // H on both qubits
+      BaseState::qreg_.append_h(op.qubits[0]);
+      BaseState::qreg_.append_h(op.qubits[1]);
+      // RZZ inner
+      BaseState::qreg_.append_cx(op.qubits[0], op.qubits[1]);
+      if (pi2 == 1) {
+        BaseState::qreg_.append_s(op.qubits[1]);
+      } else if (pi2 == 2) {
+        BaseState::qreg_.append_z(op.qubits[1]);
+      } else {
+        BaseState::qreg_.append_z(op.qubits[1]);
+        BaseState::qreg_.append_s(op.qubits[1]);
+      }
+      BaseState::qreg_.append_cx(op.qubits[0], op.qubits[1]);
+      // H on both qubits
+      BaseState::qreg_.append_h(op.qubits[0]);
+      BaseState::qreg_.append_h(op.qubits[1]);
+      // S on both qubits
+      BaseState::qreg_.append_s(op.qubits[0]);
+      BaseState::qreg_.append_s(op.qubits[1]);
+    }
+    break;
+  case Gates::rzx:
+    // RZX(theta) = (I x H) RZZ(theta) (I x H)
+    pi2 = (int_t)std::round(std::real(op.params[0]) * 2.0 / M_PI) & 3;
+    if (pi2 != 0) {
+      BaseState::qreg_.append_h(op.qubits[1]);
+      BaseState::qreg_.append_cx(op.qubits[0], op.qubits[1]);
+      if (pi2 == 1) {
+        BaseState::qreg_.append_s(op.qubits[1]);
+      } else if (pi2 == 2) {
+        BaseState::qreg_.append_z(op.qubits[1]);
+      } else {
+        BaseState::qreg_.append_z(op.qubits[1]);
+        BaseState::qreg_.append_s(op.qubits[1]);
+      }
+      BaseState::qreg_.append_cx(op.qubits[0], op.qubits[1]);
+      BaseState::qreg_.append_h(op.qubits[1]);
+    }
     break;
   default:
     // We shouldn't reach here unless there is a bug in gateset
@@ -413,15 +602,14 @@ reg_t State::apply_measure_and_update(const reg_t &qubits, RngEngine &rng) {
   return outcome;
 }
 
-std::vector<reg_t> State::sample_measure(const reg_t &qubits, uint_t shots,
-                                         RngEngine &rng) {
+std::vector<SampleVector> State::sample_measure(const reg_t &qubits,
+                                                uint_t shots, RngEngine &rng) {
   // TODO: see if we can improve efficiency by directly sampling from Clifford
   // table
   auto qreg_cache = BaseState::qreg_;
-  std::vector<reg_t> samples;
-  samples.reserve(shots);
-  while (shots-- > 0) { // loop over shots
-    samples.push_back(apply_measure_and_update(qubits, rng));
+  std::vector<SampleVector> samples(shots);
+  for (uint_t ishot = 0; ishot < shots; ishot++) {
+    samples[ishot].from_vector(apply_measure_and_update(qubits, rng));
     BaseState::qreg_ = qreg_cache; // restore pre-measurement data from cache
   }
   return samples;
@@ -540,7 +728,7 @@ template <typename T>
 void State::get_probabilities_auxiliary(const reg_t &qubits,
                                         std::string outcome,
                                         double outcome_prob, T &probs) {
-  uint_t qubit_for_branching = -1;
+  int_t qubit_for_branching = -1;
   for (uint_t i = 0; i < qubits.size(); ++i) {
     uint_t qubit = qubits[qubits.size() - i - 1];
     if (outcome[i] == 'X') {
@@ -591,7 +779,7 @@ void State::get_probability_helper(const reg_t &qubits,
                                    const std::string &outcome,
                                    std::string &outcome_carry,
                                    double &prob_carry) {
-  uint_t qubit_for_branching = -1;
+  int_t qubit_for_branching = -1;
   for (uint_t i = 0; i < qubits.size(); ++i) {
     uint_t qubit = qubits[qubits.size() - i - 1];
     if (outcome_carry[i] == 'X') {

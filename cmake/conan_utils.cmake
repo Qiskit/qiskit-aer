@@ -10,7 +10,7 @@ macro(setup_conan)
     # Right now every dependency shall be static
     set(CONAN_OPTIONS ${CONAN_OPTIONS} "*:shared=False")
 
-    set(REQUIREMENTS nlohmann_json/3.1.1 spdlog/1.9.2)
+    set(REQUIREMENTS nlohmann_json/3.11.3 spdlog/1.14.1)
     list(APPEND AER_CONAN_LIBS nlohmann_json spdlog)
     if(APPLE AND CMAKE_CXX_COMPILER_ID MATCHES "Clang")
         list(APPEND AER_CONAN_LIBS llvm-openmp)
@@ -35,15 +35,7 @@ macro(setup_conan)
         endif()
     endif()
 
-    if(SKBUILD)
-        set(REQUIREMENTS ${REQUIREMENTS} muparserx/4.0.8)
-        list(APPEND AER_CONAN_LIBS muparserx)
-        if(NOT MSVC)
-            set(CONAN_OPTIONS ${CONAN_OPTIONS} "muparserx:fPIC=True")
-        endif()
-    endif()
-
-    if(AER_THRUST_BACKEND AND NOT AER_THRUST_BACKEND STREQUAL "CUDA")
+    if(AER_THRUST_BACKEND AND NOT AER_THRUST_BACKEND STREQUAL "CUDA" AND NOT AER_THRUST_BACKEND STREQUAL "ROCM")
         set(REQUIREMENTS ${REQUIREMENTS} thrust/1.9.5)
         list(APPEND AER_CONAN_LIBS thrust)
         string(TOLOWER ${AER_THRUST_BACKEND} THRUST_BACKEND)
@@ -78,7 +70,7 @@ macro(setup_conan)
     endif()
 
     # Headers includes
-    if(AER_THRUST_BACKEND AND NOT AER_THRUST_BACKEND STREQUAL "CUDA")
+    if(AER_THRUST_BACKEND AND NOT AER_THRUST_BACKEND STREQUAL "CUDA" AND NOT AER_THRUST_BACKEND STREQUAL "ROCM")
         set(AER_SIMULATOR_CPP_EXTERNAL_LIBS ${AER_SIMULATOR_CPP_EXTERNAL_LIBS} ${CONAN_INCLUDE_DIRS_THRUST})
     endif()
 

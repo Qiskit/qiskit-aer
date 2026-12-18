@@ -24,9 +24,36 @@
 
 #include "noise/noise_model.hpp"
 
+#include "simulators/sample_vector.hpp"
+
 namespace AER {
 
 namespace QuantumState {
+
+//=========================================================================
+// Clifford-angle validation, shared by the stabilizer simulation methods
+//=========================================================================
+
+// Names of the Pauli rotation gates that the stabilizer methods accept only at
+// Clifford angles, i.e. integer multiples of pi/2.
+const stringset_t clifford_rotation_gates = {"rz",  "rx",  "ry", "rzz",
+                                             "rxx", "ryy", "rzx"};
+
+// Return true unless some op is a Pauli rotation at a non-Clifford angle.
+inline bool validate_clifford_angles(const std::vector<Operations::Op> &ops) {
+  for (const auto &op : ops) {
+    if (op.type != Operations::OpType::gate || op.params.empty() ||
+        clifford_rotation_gates.find(op.name) ==
+            clifford_rotation_gates.end()) {
+      continue;
+    }
+    const double pi2 = std::real(op.params[0]) * 2.0 / M_PI;
+    if (!Linalg::almost_equal(pi2, (double)std::round(pi2))) {
+      return false;
+    }
+  }
+  return true;
+}
 
 //=========================================================================
 // State interface base class for Qiskit-Aer
@@ -115,6 +142,12 @@ public:
   // Typically this is the n-qubit all |0> state
   virtual void initialize_qreg(uint_t num_qubits) = 0;
 
+  // validate parameters in input operations
+  virtual bool
+  validate_parameters(const std::vector<Operations::Op> &ops) const {
+    return true;
+  }
+
   //-----------------------------------------------------------------------
   // ClassicalRegister methods
   //-----------------------------------------------------------------------
@@ -188,8 +221,8 @@ public:
   // to the system state. Even though this method is not marked as const
   // at the end of sample the system should be left in the same state
   // as before sampling
-  virtual std::vector<reg_t> sample_measure(const reg_t &qubits, uint_t shots,
-                                            RngEngine &rng);
+  virtual std::vector<SampleVector>
+  sample_measure(const reg_t &qubits, uint_t shots, RngEngine &rng);
 
   //-----------------------------------------------------------------------
   // Config Settings
@@ -201,6 +234,8 @@ public:
 
   // Set a complex global phase value exp(1j * theta) for the state
   void set_global_phase(double theta);
+  bool has_global_phase() { return has_global_phase_; }
+  complex_t global_phase() { return global_phase_; }
 
   // Set a complex global phase value exp(1j * theta) for the state
   void add_global_phase(double theta);
@@ -210,6 +245,9 @@ public:
 
   // set maximum number of qubits for matrix multiplication
   virtual void set_max_matrix_qubits(int_t bits) { max_matrix_qubits_ = bits; }
+
+  // set max sampling shots
+  void set_max_sampling_shots(int_t shots) { max_sampling_shots_ = shots; }
 
   // set max number of shots to execute in a batch (used in StateChunk class)
   virtual void set_max_bached_shots(uint_t shots) {}
@@ -225,6 +263,11 @@ public:
 
   // can apply density matrix (without statevector output required)
   virtual void enable_density_matrix(bool flg) {}
+
+  void set_num_global_qubits(uint_t qubits) { num_global_qubits_ = qubits; }
+
+  void enable_cuStateVec(bool flg) { cuStateVec_enable_ = flg; }
+
   //-----------------------------------------------------------------------
   // Common instructions
   //-----------------------------------------------------------------------
@@ -241,26 +284,37 @@ protected:
 
   // Maximum threads which may be used by the backend for OpenMP multithreading
   // Default value is single-threaded unless overridden
-  int threads_ = 1;
+  uint_t threads_ = 1;
 
   // Set a global phase exp(1j * theta) for the state
   bool has_global_phase_ = false;
   complex_t global_phase_ = 1;
 
   int_t max_matrix_qubits_ = 0;
+  int_t max_sampling_shots_ = 0;
 
   std::string sim_device_name_ = "CPU";
+
+  uint_t num_global_qubits_; // used for chunk parallelization
+
+  bool cuStateVec_enable_ = false;
+
+  reg_t target_gpus_;
 };
 
 void Base::set_config(const Config &config) {
   sim_device_name_ = config.device;
+
+  if (config.target_gpus.has_value()) {
+    target_gpus_ = config.target_gpus.value();
+  }
 }
 
-std::vector<reg_t> Base::sample_measure(const reg_t &qubits, uint_t shots,
-                                        RngEngine &rng) {
+std::vector<SampleVector> Base::sample_measure(const reg_t &qubits,
+                                               uint_t shots, RngEngine &rng) {
   (ignore_argument) qubits;
   (ignore_argument) shots;
-  return std::vector<reg_t>();
+  return std::vector<SampleVector>();
 }
 
 void Base::apply_ops(const OpItr first, const OpItr last,
@@ -297,6 +351,10 @@ void Base::apply_ops(const OpItr first, const OpItr last,
           }
         }
       }
+      break;
+    }
+    case Operations::OpType::store: {
+      creg().apply_store(*it);
       break;
     }
     default: {

@@ -147,7 +147,9 @@ class TestThreadManagement(SimulatorTestCase):
     def test_parallel_defaults_single_noise(self):
         """Test parallel thread assignment defaults"""
         backend = self.backend(
-            noise_model=self.dummy_noise_model(), **self.backend_options_parallel()
+            method="statevector",
+            noise_model=self.dummy_noise_model(),
+            **self.backend_options_parallel(),
         )
         max_threads = self.available_threads()
 
@@ -209,7 +211,9 @@ class TestThreadManagement(SimulatorTestCase):
     def test_parallel_defaults_multi_noise(self):
         """Test parallel thread assignment defaults"""
         backend = self.backend(
-            noise_model=self.dummy_noise_model(), **self.backend_options_parallel()
+            method="statevector",
+            noise_model=self.dummy_noise_model(),
+            **self.backend_options_parallel(),
         )
         max_threads = self.available_threads()
 
@@ -295,7 +299,9 @@ class TestThreadManagement(SimulatorTestCase):
             # Test single circuit, with noise
             # Parallel experiments should always be 1
             # parallel shots should be greater than 1
-            backend = self.backend(noise_model=self.dummy_noise_model(), **parallel_opts)
+            backend = self.backend(
+                method="statevector", noise_model=self.dummy_noise_model(), **parallel_opts
+            )
             circuits = self.dummy_circuit(1)
             result = backend.run(circuits, shots=shots).result()
             for threads in self.threads_used(result):
@@ -531,6 +537,7 @@ class TestThreadManagement(SimulatorTestCase):
 
         max_threads = self.available_threads()
         backend = self.backend(
+            method="statevector",
             noise_model=self.dummy_noise_model(),
             **self.backend_options_parallel(shot_threads=max_threads),
         )
@@ -596,6 +603,27 @@ class TestThreadManagement(SimulatorTestCase):
                 "total": max_threads,
             }
             self.assertEqual(threads, target)
+
+    @requires_omp
+    @requires_multiprocessing
+    def test_chunk_state_update_threads(self):
+        """Test that statevector chunks get the parallel_state_update threads"""
+        backend = self.backend(
+            method="statevector",
+            blocking_enable=True,
+            blocking_qubits=3,
+            **self.backend_options_parallel(),
+        )
+        circuit = transpile(QuantumVolume(5, 2, seed=0), backend)
+        circuit.measure_all()
+        result = backend.run(circuit, shots=10).result()
+        self.assertSuccess(result)
+        metadata = result.results[0].metadata
+        self.assertEqual(
+            metadata["cacheblocking"]["chunk_omp_threads"],
+            metadata["parallel_state_update"],
+            msg="chunks do not use the parallel_state_update threads",
+        )
 
     @requires_omp
     @requires_multiprocessing

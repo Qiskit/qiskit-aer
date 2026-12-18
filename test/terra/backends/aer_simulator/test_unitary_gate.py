@@ -12,10 +12,13 @@
 """
 AerSimulator Integration Tests
 """
+
 import itertools
 from ddt import ddt
+import numpy as np
 
 from qiskit import transpile, QuantumCircuit
+from qiskit.circuit.library import DiagonalGate
 from qiskit.quantum_info.random import random_unitary
 from qiskit.quantum_info import Statevector
 
@@ -47,7 +50,6 @@ class TestUnitaryGates(SimulatorTestCase):
         shots = 100
         circuits = ref_unitary_gate.unitary_gate_circuits_deterministic(final_measure=True)
         targets = ref_unitary_gate.unitary_gate_counts_deterministic(shots)
-        circuits = transpile(circuits, backend)
         result = backend.run(circuits, shots=shots).result()
         self.assertSuccess(result)
         self.compare_counts(result, circuits, targets, delta=0)
@@ -61,7 +63,6 @@ class TestUnitaryGates(SimulatorTestCase):
             final_measure=True
         )
         targets = ref_unitary_gate.unitary_random_gate_counts_nondeterministic(shots)
-        circuits = transpile(circuits, backend)
         result = backend.run(circuits, shots=shots).result()
         self.assertSuccess(result)
         self.compare_counts(result, circuits, targets, delta=0.05 * shots)
@@ -78,8 +79,7 @@ class TestUnitaryGates(SimulatorTestCase):
         circuit.unitary(unitary_matrix, perm)
         circuit.barrier(range(n))
         circuit.measure(range(n), range(n))
-        circuits = transpile(circuit, backend)
-        result = backend.run(circuits, shots=shots).result()
+        result = backend.run(circuit, shots=shots).result()
 
         state = Statevector.from_label(n * "0").evolve(unitary_matrix, perm)
         state.seed(11111)
@@ -99,7 +99,38 @@ class TestUnitaryGates(SimulatorTestCase):
         shots = 100
         circuits = ref_diagonal_gate.diagonal_gate_circuits_deterministic(final_measure=True)
         targets = ref_diagonal_gate.diagonal_gate_counts_deterministic(shots)
-        circuits = transpile(circuits, backend)
         result = backend.run(circuits, shots=shots).result()
         self.assertSuccess(result)
         self.compare_counts(result, circuits, targets, delta=0)
+
+    @supported_methods(
+        ["matrix_product_state"],
+        [(0, 1, 2), (2, 0, 1), (0, 2, 4), (4, 0, 2), (0, 1, 2, 3), (3, 0, 4, 1)],
+        ["diagonal", "unitary"],
+        [False, True],
+    )
+    def test_mps_multi_qubit_gate(self, method, device, qubits, gate_type, reorder):
+        """Test multi-qubit matrix ordering, including the diagonal regression in #2292."""
+        backend = self.backend(method=method, device=device, fusion_enable=False)
+        circuit = QuantumCircuit(5)
+        for qubit in range(circuit.num_qubits):
+            circuit.ry((qubit + 1) * np.pi / 11, qubit)
+            circuit.rz((qubit + 1) * np.pi / 13, qubit)
+        if reorder:
+            # A nonlocal gate changes the internal MPS qubit ordering.
+            circuit.cx(0, 4)
+
+        dimension = 2 ** len(qubits)
+        if gate_type == "diagonal":
+            # Distinct, nonsymmetric phases expose incorrect index permutations.
+            diagonal = np.exp(1j * np.arange(dimension) ** 2 / dimension)
+            circuit.append(DiagonalGate(diagonal), qubits)
+        else:
+            circuit.unitary(random_unitary(dimension, seed=1234), qubits)
+
+        target = Statevector(circuit)
+        circuit.save_statevector()
+        # Run the native instructions directly so the diagonal is not decomposed.
+        result = backend.run(circuit, shots=1).result()
+        self.assertSuccess(result)
+        self.compare_statevector(result, [circuit], [target], atol=1e-10, rtol=1e-10)

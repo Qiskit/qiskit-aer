@@ -18,16 +18,21 @@ from test.terra.utils.utils import list2dict
 
 from qiskit import QuantumRegister, ClassicalRegister, QuantumCircuit
 from qiskit_aer.noise import NoiseModel
+from qiskit_aer.noise.errors import QuantumError, PauliError
 from qiskit_aer.noise.errors.standard_errors import pauli_error
-
-# Backwards compatibility for Terra <= 0.13
-if not hasattr(QuantumCircuit, "i"):
-    QuantumCircuit.i = QuantumCircuit.iden
-
 
 # ==========================================================================
 # Pauli Gate Errors
 # ==========================================================================
+
+
+def _pauli_error(noise_ops, qerror_cls=QuantumError):
+    """For checking compatibility with `PauliError` or `pauli_error`"""
+    if qerror_cls == QuantumError:
+        return pauli_error(noise_ops)
+    if qerror_cls == PauliError:
+        return PauliError(*list(zip(*noise_ops)))
+    raise TypeError("Invalid Pauli channel quantum error type")
 
 
 def pauli_gate_error_circuits():
@@ -39,42 +44,28 @@ def pauli_gate_error_circuits():
 
     # 100% all-qubit Pauli error on "id" gate
     circuit = QuantumCircuit(qr, cr)
-    circuit.i(qr)
+    circuit.id(qr)
     circuit.barrier(qr)
     circuit.measure(qr, cr)
     circuits.append(circuit)
 
     # 25% all-qubit Pauli error on "id" gates
     circuit = QuantumCircuit(qr, cr)
-    circuit.i(qr)
+    circuit.id(qr)
     circuit.barrier(qr)
     circuit.measure(qr, cr)
     circuits.append(circuit)
 
     # 100% Pauli error on "id" gates on qubit-1
     circuit = QuantumCircuit(qr, cr)
-    circuit.i(qr)
+    circuit.id(qr)
     circuit.barrier(qr)
     circuit.measure(qr, cr)
     circuits.append(circuit)
 
     # 25% all-qubit Pauli error on "id" gates on qubit-0
     circuit = QuantumCircuit(qr, cr)
-    circuit.i(qr)
-    circuit.barrier(qr)
-    circuit.measure(qr, cr)
-    circuits.append(circuit)
-
-    # 50% Pauli error on conditional gate that doesn't get applied
-    circuit = QuantumCircuit(qr, cr)
-    circuit.x(qr).c_if(cr, 1)
-    circuit.barrier(qr)
-    circuit.measure(qr, cr)
-    circuits.append(circuit)
-
-    # 50% Pauli error on conditional gate that does get applied
-    circuit = QuantumCircuit(qr, cr)
-    circuit.x(qr).c_if(cr, 0)
+    circuit.id(qr)
     circuit.barrier(qr)
     circuit.measure(qr, cr)
     circuits.append(circuit)
@@ -82,44 +73,32 @@ def pauli_gate_error_circuits():
     return circuits
 
 
-def pauli_gate_error_noise_models():
+def pauli_gate_error_noise_models(qerror_cls=QuantumError):
     """Local Pauli gate error noise models"""
     noise_models = []
 
     # 100% all-qubit Pauli error on "id" gates
-    error = pauli_error([("X", 1)])
+    error = _pauli_error([("X", 1)], qerror_cls=qerror_cls)
     noise_model = NoiseModel()
     noise_model.add_all_qubit_quantum_error(error, "id")
     noise_models.append(noise_model)
 
     # 25% all-qubit Pauli error on "id" gates
-    error = pauli_error([("X", 0.25), ("I", 0.75)])
+    error = _pauli_error([("X", 0.25), ("I", 0.75)], qerror_cls=qerror_cls)
     noise_model = NoiseModel()
     noise_model.add_all_qubit_quantum_error(error, "id")
     noise_models.append(noise_model)
 
     # 100% Pauli error on "id" gates on qubit-1
-    error = pauli_error([("X", 1)])
+    error = _pauli_error([("X", 1)], qerror_cls=qerror_cls)
     noise_model = NoiseModel()
     noise_model.add_quantum_error(error, "id", [1])
     noise_models.append(noise_model)
 
     # 25% all-qubit Pauli error on "id" gates on qubit-0
-    error = pauli_error([("X", 0.25), ("I", 0.75)])
+    error = _pauli_error([("X", 0.25), ("I", 0.75)], qerror_cls=qerror_cls)
     noise_model = NoiseModel()
     noise_model.add_quantum_error(error, "id", [0])
-    noise_models.append(noise_model)
-
-    # 50% Pauli error on conditional gate that doesn't get applied
-    error = pauli_error([("X", 0.5), ("I", 0.5)])
-    noise_model = NoiseModel()
-    noise_model.add_all_qubit_quantum_error(error, "x")
-    noise_models.append(noise_model)
-
-    # 50% Pauli error on conditional gate that does get applied
-    error = pauli_error([("X", 0.5), ("I", 0.5)])
-    noise_model = NoiseModel()
-    noise_model.add_all_qubit_quantum_error(error, "x")
     noise_models.append(noise_model)
 
     return noise_models
@@ -143,14 +122,6 @@ def pauli_gate_error_counts(shots, hex_counts=True):
 
     # 25% all-qubit Pauli error on "id" gates on qubit-0
     counts = [3 * shots / 4, shots / 4, 0, 0]
-    counts_lists.append(counts)
-
-    # 50% Pauli error on conditional gate that doesn't get applied
-    counts = [shots, 0, 0, 0]
-    counts_lists.append(counts)
-
-    # 50% Pauli error on conditional gate that does get applied
-    counts = 4 * [shots / 4]
     counts_lists.append(counts)
 
     return [list2dict(i, hex_counts) for i in counts_lists]
@@ -181,18 +152,18 @@ def pauli_measure_error_circuits():
     return circuits
 
 
-def pauli_measure_error_noise_models():
+def pauli_measure_error_noise_models(qerror_cls=QuantumError):
     """Local Pauli measure error noise models"""
     noise_models = []
 
     # 25% all-qubit Pauli error on measure
-    error = pauli_error([("X", 0.25), ("I", 0.75)])
+    error = _pauli_error([("X", 0.25), ("I", 0.75)], qerror_cls=qerror_cls)
     noise_model = NoiseModel()
     noise_model.add_all_qubit_quantum_error(error, "measure")
     noise_models.append(noise_model)
 
     # 25% local Pauli error on measure of qubit 1
-    error = pauli_error([("X", 0.25), ("I", 0.75)])
+    error = _pauli_error([("X", 0.25), ("I", 0.75)], qerror_cls=qerror_cls)
     noise_model = NoiseModel()
     noise_model.add_quantum_error(error, "measure", [1])
     noise_models.append(noise_model)
@@ -247,18 +218,18 @@ def pauli_reset_error_circuits():
     return circuits
 
 
-def pauli_reset_error_noise_models():
+def pauli_reset_error_noise_models(qerror_cls=QuantumError):
     """Local Pauli reset error noise models"""
     noise_models = []
 
     # 25% all-qubit Pauli error on reset
-    error = pauli_error([("X", 0.25), ("I", 0.75)])
+    error = _pauli_error([("X", 0.25), ("I", 0.75)], qerror_cls=qerror_cls)
     noise_model = NoiseModel()
     noise_model.add_all_qubit_quantum_error(error, "reset")
     noise_models.append(noise_model)
 
     # 25% local Pauli error on reset of qubit 1
-    error = pauli_error([("X", 0.25), ("I", 0.75)])
+    error = _pauli_error([("X", 0.25), ("I", 0.75)], qerror_cls=qerror_cls)
     noise_model = NoiseModel()
     noise_model.add_quantum_error(error, "reset", [1])
     noise_models.append(noise_model)

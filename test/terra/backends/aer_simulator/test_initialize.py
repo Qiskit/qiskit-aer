@@ -12,6 +12,7 @@
 """
 AerSimulator Integration Tests
 """
+
 from ddt import ddt
 from qiskit import QuantumCircuit
 from test.terra.reference import ref_initialize
@@ -193,3 +194,46 @@ class TestInitialize(SimulatorTestCase):
                     for q1, p1 in enumerate([1, -1j]):
                         index = int("{}{}{}{}".format(q4, q3, q2, q1), 2)
                         self.assertAlmostEqual(actual[index], 0.25 * p1 * p2 * p3 * p4)
+
+    @supported_methods(SUPPORTED_METHODS)
+    def test_initialize_with_int(self, method, device):
+        """Test sampling with int"""
+        backend = self.backend(method=method, device=device)
+
+        circ = QuantumCircuit(4)
+        circ.initialize(5, [0, 1, 2])
+        circ.save_statevector()
+        if "tensor_network" in method:
+            actual = backend.run(circ, shots=50).result().get_statevector(circ)
+        else:
+            actual = backend.run(circ).result().get_statevector(circ)
+
+        self.assertAlmostEqual(actual[5], 1)
+
+    @supported_methods(SUPPORTED_METHODS)
+    def test_initialize_with_int_twice(self, method, device):
+        """Test sampling with int twice"""
+        backend = self.backend(method=method, device=device)
+
+        circ = QuantumCircuit(4)
+        circ.initialize(1, [0])
+        circ.initialize(1, [2])
+        circ.save_statevector()
+        if "tensor_network" in method:
+            actual = backend.run(circ, shots=50).result().get_statevector(circ)
+        else:
+            actual = backend.run(circ).result().get_statevector(circ)
+
+        self.assertAlmostEqual(actual[5], 1)
+
+    @supported_methods(SUPPORTED_METHODS)
+    def test_initialize_with_global_phase(self, method, device):
+        """Test AerSimulator initialize with global phase"""
+        backend = self.backend(method=method, device=device)
+        circ = QuantumCircuit(2)
+        circ.global_phase = np.pi
+        circ.initialize([1, 0, 0, 0])
+        circ.x(0)
+        circ.save_statevector()
+        actual = backend.run(circ).result().get_statevector(circ)
+        self.assertAlmostEqual(actual[1], -1)

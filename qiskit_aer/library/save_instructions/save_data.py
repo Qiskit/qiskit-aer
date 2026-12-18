@@ -16,7 +16,6 @@ Simulator instruction to save custom internal data to results.
 import copy
 
 from qiskit.circuit import Instruction
-from qiskit.extensions.exceptions import ExtensionError
 
 
 class SaveData(Instruction):
@@ -31,7 +30,7 @@ class SaveData(Instruction):
         """Create new save data instruction.
 
         Args:
-            name (str): the name of hte save instruction.
+            name (str): the name of the save instruction.
             num_qubits (int): the number of qubits for the snapshot type.
             label (str): the key for retrieving saved data from results.
             subtype (str): the data subtype for the instruction [Default: 'single'].
@@ -39,19 +38,17 @@ class SaveData(Instruction):
                                    [Default: None].
 
         Raises:
-            ExtensionError: if the subtype string is invalid.
+            TypeError: if the subtype string is invalid.
 
         Additional Information:
             The supported subtypes are 'single', 'list', 'c_list', 'average',
             'c_average', 'accum', 'c_accum'.
         """
         if subtype not in self._allowed_subtypes:
-            raise ExtensionError("Invalid data subtype for SaveData instruction.")
+            raise TypeError("Invalid data subtype for SaveData instruction.")
 
         if not isinstance(label, str):
-            raise ExtensionError(
-                f"Invalid label for save data instruction, {label} must be a string."
-            )
+            raise TypeError(f"Invalid label for save data instruction, {label} must be a string.")
 
         if params is None:
             params = {}
@@ -61,16 +58,7 @@ class SaveData(Instruction):
         self._label = label
         self._subtype = subtype
 
-    def assemble(self):
-        """Return the QasmQobjInstruction for the intructions."""
-        instr = super().assemble()
-        # Use same fields as Snapshot instruction
-        # so we dont need to modify QasmQobjInstruction
-        instr.snapshot_type = self._subtype
-        instr.label = self._label
-        return instr
-
-    def inverse(self):
+    def inverse(self, annotated=False):
         """Special case. Return self."""
         return copy.copy(self)
 
@@ -91,7 +79,7 @@ class SaveAverageData(SaveData):
         """Create new save data instruction.
 
         Args:
-            name (str): the name of hte save instruction.
+            name (str): the name of the save instruction.
             num_qubits (int): the number of qubits for the snapshot type.
             label (str): the key for retrieving saved data from results.
             unnormalized (bool): If True return save the unnormalized accumulated

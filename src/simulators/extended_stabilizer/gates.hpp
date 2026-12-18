@@ -24,6 +24,17 @@
 #include "framework/operations.hpp"
 #include "framework/types.hpp"
 
+// In ROCm builds, device-side implementation of pow is a template overload
+// whereas host-side is a template. This means that the device always takes
+// precedence which causes issues compiling the pow constexpr. Therefore we
+// create a template overload here as well.
+// TODO: remove when fixed in clang (https://reviews.llvm.org/D158247).
+#ifdef AER_THRUST_ROCM
+namespace std {
+constexpr double pow(double x, int y) { return std::pow<double, int>(x, y); }
+} // namespace std
+#endif
+
 namespace CHSimulator {
 using uint_t = uint_fast64_t;
 using complex_t = std::complex<double>;
@@ -47,7 +58,15 @@ enum class Gates {
   swap,
   ccx,
   ccz,
-  pauli
+  pauli,
+  ecr,
+  rz,
+  rx,
+  ry,
+  rzz,
+  rxx,
+  ryy,
+  rzx,
 };
 
 enum class Gatetypes { pauli, clifford, non_clifford };
@@ -69,11 +88,19 @@ const AER::stringmap_t<Gatetypes> gate_types_ = {
     {"tdg", Gatetypes::non_clifford}, // Conjguate-transpose of T gate
     {"u1", Gatetypes::non_clifford},  // zero-X90 pulse waltz gate
     {"p", Gatetypes::non_clifford},   // zero-X90 pulse waltz gate
+    {"rz", Gatetypes::clifford},      // RZ gate (only support k * pi/2 cases)
+    {"rx", Gatetypes::clifford},      // RX gate (only support k * pi/2 cases)
+    {"ry", Gatetypes::clifford},      // RY gate (only support k * pi/2 cases)
     // Two-qubit gates
     {"CX", Gatetypes::clifford},   // Controlled-X gate (CNOT)
     {"cx", Gatetypes::clifford},   // Controlled-X gate (CNOT)
     {"cz", Gatetypes::clifford},   // Controlled-Z gate
     {"swap", Gatetypes::clifford}, // SWAP gate
+    {"ecr", Gatetypes::clifford},  // ECR Gate
+    {"rzz", Gatetypes::clifford},  // RZZ gate (only support k * pi/2 cases)
+    {"rxx", Gatetypes::clifford},  // RXX gate (only support k * pi/2 cases)
+    {"ryy", Gatetypes::clifford},  // RYY gate (only support k * pi/2 cases)
+    {"rzx", Gatetypes::clifford},  // RZX gate (only support k * pi/2 cases)
     // Three-qubit gates
     {"ccx", Gatetypes::non_clifford}, // Controlled-CX gate (Toffoli)
     {"ccz", Gatetypes::non_clifford}, // Controlled-CZ gate (H3 Toff H3)

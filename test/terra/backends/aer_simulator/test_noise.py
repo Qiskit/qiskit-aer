@@ -15,6 +15,7 @@ AerSimulator Integration Tests
 
 from ddt import ddt
 from qiskit_aer import noise
+import numpy as np
 
 import qiskit.quantum_info as qi
 from qiskit import transpile
@@ -25,6 +26,7 @@ from qiskit.quantum_info.states.densitymatrix import DensityMatrix
 from test.terra.backends.simulator_test_case import SimulatorTestCase, supported_methods
 from test.terra.reference import ref_kraus_noise
 from test.terra.reference import ref_pauli_noise
+from test.terra.reference import ref_pauli_lindblad_noise
 from test.terra.reference import ref_readout_noise
 from test.terra.reference import ref_reset_noise
 
@@ -70,13 +72,83 @@ class TestNoise(SimulatorTestCase):
             self.compare_counts(result, [circuit], [target], delta=0.05 * shots)
 
     @supported_methods(ALL_METHODS)
-    def test_pauli_gate_noise(self, method, device):
+    def test_readout_noise_without_basis_gates(self, method, device):
+        """Test simulation with classical readout error noise model w/o basis gates."""
+        backend = self.backend(method=method, device=device)
+        noise_model = noise.NoiseModel()
+        noise_model.add_readout_error(np.array([[0.9, 0.1], [0.1, 0.9]]), [0])
+        backend.set_options(noise_model=noise_model)
+        circ = QuantumCircuit(1, 1)
+        circ.reset(0)
+        circ.measure(0, 0)
+        circ = transpile(circ, backend)
+        result = backend.run(circ, shots=1).result()
+        self.assertSuccess(result)
+
+    @supported_methods(ALL_METHODS, [noise.QuantumError, noise.PauliError])
+    def test_pauli_gate_noise(self, method, device, qerror_cls):
         """Test simulation with Pauli gate error noise model."""
         backend = self.backend(method=method, device=device)
         shots = 1000
         circuits = ref_pauli_noise.pauli_gate_error_circuits()
-        noise_models = ref_pauli_noise.pauli_gate_error_noise_models()
+        noise_models = ref_pauli_noise.pauli_gate_error_noise_models(qerror_cls)
         targets = ref_pauli_noise.pauli_gate_error_counts(shots)
+
+        for circuit, noise_model, target in zip(circuits, noise_models, targets):
+            backend.set_options(noise_model=noise_model)
+            result = backend.run(circuit, shots=shots).result()
+            self.assertSuccess(result)
+            self.compare_counts(result, [circuit], [target], delta=0.05 * shots)
+
+    @supported_methods(
+        [
+            "automatic",
+            "stabilizer",
+            "statevector",
+            "density_matrix",
+            "matrix_product_state",
+            "extended_stabilizer",
+            "tensor_network",
+        ],
+        [noise.QuantumError, noise.PauliError],
+    )
+    def test_pauli_reset_noise(self, method, device, qerror_cls):
+        """Test simulation with Pauli reset error noise model."""
+        backend = self.backend(method=method, device=device)
+        shots = 1000
+        circuits = ref_pauli_noise.pauli_reset_error_circuits()
+        noise_models = ref_pauli_noise.pauli_reset_error_noise_models(qerror_cls)
+        targets = ref_pauli_noise.pauli_reset_error_counts(shots)
+
+        for circuit, noise_model, target in zip(circuits, noise_models, targets):
+            backend.set_options(noise_model=noise_model)
+            result = backend.run(circuit, shots=shots).result()
+            self.assertSuccess(result)
+            self.compare_counts(result, [circuit], [target], delta=0.05 * shots)
+
+    @supported_methods(ALL_METHODS, [noise.QuantumError, noise.PauliError])
+    def test_pauli_measure_noise(self, method, device, qerror_cls):
+        """Test simulation with Pauli measure error noise model."""
+        backend = self.backend(method=method, device=device)
+        shots = 1000
+        circuits = ref_pauli_noise.pauli_measure_error_circuits()
+        noise_models = ref_pauli_noise.pauli_measure_error_noise_models(qerror_cls)
+        targets = ref_pauli_noise.pauli_measure_error_counts(shots)
+
+        for circuit, noise_model, target in zip(circuits, noise_models, targets):
+            backend.set_options(noise_model=noise_model)
+            result = backend.run(circuit, shots=shots).result()
+            self.assertSuccess(result)
+            self.compare_counts(result, [circuit], [target], delta=0.05 * shots)
+
+    @supported_methods(ALL_METHODS)
+    def test_pauli_lindblad_gate_noise(self, method, device):
+        """Test simulation with Pauli gate error noise model."""
+        backend = self.backend(method=method, device=device)
+        shots = 1000
+        circuits = ref_pauli_lindblad_noise.pauli_lindblad_gate_error_circuits()
+        noise_models = ref_pauli_lindblad_noise.pauli_lindblad_gate_error_noise_models()
+        targets = ref_pauli_lindblad_noise.pauli_lindblad_gate_error_counts(shots)
 
         for circuit, noise_model, target in zip(circuits, noise_models, targets):
             backend.set_options(noise_model=noise_model)
@@ -95,13 +167,13 @@ class TestNoise(SimulatorTestCase):
             "tensor_network",
         ]
     )
-    def test_pauli_reset_noise(self, method, device):
+    def test_pauli_lindblad_reset_noise(self, method, device):
         """Test simulation with Pauli reset error noise model."""
         backend = self.backend(method=method, device=device)
         shots = 1000
-        circuits = ref_pauli_noise.pauli_reset_error_circuits()
-        noise_models = ref_pauli_noise.pauli_reset_error_noise_models()
-        targets = ref_pauli_noise.pauli_reset_error_counts(shots)
+        circuits = ref_pauli_lindblad_noise.pauli_lindblad_reset_error_circuits()
+        noise_models = ref_pauli_lindblad_noise.pauli_lindblad_reset_error_noise_models()
+        targets = ref_pauli_lindblad_noise.pauli_lindblad_reset_error_counts(shots)
 
         for circuit, noise_model, target in zip(circuits, noise_models, targets):
             backend.set_options(noise_model=noise_model)
@@ -110,13 +182,13 @@ class TestNoise(SimulatorTestCase):
             self.compare_counts(result, [circuit], [target], delta=0.05 * shots)
 
     @supported_methods(ALL_METHODS)
-    def test_pauli_measure_noise(self, method, device):
+    def test_pauli_lindblad_measure_noise(self, method, device):
         """Test simulation with Pauli measure error noise model."""
         backend = self.backend(method=method, device=device)
         shots = 1000
-        circuits = ref_pauli_noise.pauli_measure_error_circuits()
-        noise_models = ref_pauli_noise.pauli_measure_error_noise_models()
-        targets = ref_pauli_noise.pauli_measure_error_counts(shots)
+        circuits = ref_pauli_lindblad_noise.pauli_lindblad_measure_error_circuits()
+        noise_models = ref_pauli_lindblad_noise.pauli_lindblad_measure_error_noise_models()
+        targets = ref_pauli_lindblad_noise.pauli_lindblad_measure_error_counts(shots)
 
         for circuit, noise_model, target in zip(circuits, noise_models, targets):
             backend.set_options(noise_model=noise_model)
@@ -171,12 +243,13 @@ class TestNoise(SimulatorTestCase):
 
         # manaully build noise circuit
         noise_circuit = QuantumCircuit(3)
-        for inst, qargs, cargs in ideal_circuit.data:
-            noise_circuit.append(inst, qargs, cargs)
-            if inst.name == "h":
-                noise_circuit.append(error1, qargs)
-            elif inst.name in ["cp", "swap"]:
-                noise_circuit.append(error2, qargs)
+        for inst in ideal_circuit.data:
+            noise_circuit.append(inst)
+            name = inst.operation.name
+            if name == "h":
+                noise_circuit.append(error1, inst.qubits)
+            elif name in ["cp", "swap"]:
+                noise_circuit.append(error2, inst.qubits)
         # compute target counts
         noise_state = DensityMatrix(noise_circuit)
         ref_target = {i: shots * p for i, p in noise_state.probabilities_dict().items()}

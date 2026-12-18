@@ -77,6 +77,10 @@ public:
   virtual ~Runner() = default;
 
   void initialize(uint_t n_qubits);
+  // initialize from existing state (copy)
+  void initialize(const Runner &obj) {
+  } // imlement this if extended stabilizer will support shot-branching
+
   void initialize_omp(uint_t n_threads, uint_t threshold_rank);
 
   bool empty() const { return (n_qubits_ == 0 || num_states_ == 0); }
@@ -128,7 +132,8 @@ public:
   double norm_estimation(uint_t n_samples, uint_t n_repetitions,
                          AER::RngEngine &rng);
   double norm_estimation(uint_t n_samples, uint_t n_repetitions,
-                         std::vector<pauli_t> generators, AER::RngEngine &rng);
+                         const std::vector<pauli_t> &generators,
+                         AER::RngEngine &rng);
 
   // Metropolis Estimation for sampling from the output distribution
   uint_t metropolis_estimation(uint_t n_steps, AER::RngEngine &rng);
@@ -149,6 +154,9 @@ public:
   // Utilities for the state-vector snapshot.
   complex_t amplitude(uint_t x_measure);
   AER::Vector<complex_t> statevector();
+  // Return the probability of an outcome bitstring.
+  double get_probability(uint_t outcome, uint_t default_samples,
+                         uint_t repetitions, AER::RngEngine &rng);
 };
 
 //=========================================================================
@@ -442,7 +450,7 @@ double Runner::norm_estimation(uint_t n_samples, uint_t repetitions,
 }
 
 double Runner::norm_estimation(uint_t n_samples, uint_t repetitions,
-                               std::vector<pauli_t> generators,
+                               const std::vector<pauli_t> &generators,
                                AER::RngEngine &rng) {
   apply_pauli_projector(generators);
   return norm_estimation(n_samples, repetitions, rng);
@@ -545,7 +553,9 @@ void Runner::init_metropolis(AER::RngEngine &rng) {
   last_proposal_ = 0;
   double local_real = 0., local_imag = 0.;
   const int_t END = num_states_;
-#pragma omp parallel for if(num_states_ > omp_threshold_ && num_threads_ > 1) num_threads(num_threads_) reduction(+:local_real) reduction(+:local_imag)
+#pragma omp parallel for if (num_states_ > omp_threshold_ && num_threads_ > 1) \
+    num_threads(num_threads_) reduction(+ : local_real)                        \
+    reduction(+ : local_imag)
   for (int_t i = 0; i < END; i++) {
     scalar_t amp = states_[i].Amplitude(x_string_);
     if (amp.eps == 1) {
@@ -565,7 +575,9 @@ void Runner::metropolis_step(AER::RngEngine &rng) {
   double real_part = 0., imag_part = 0.;
   if (accept_ == 0) {
     const int_t END = num_states_;
-#pragma omp parallel for if(num_states_ > omp_threshold_ && num_threads_ > 1) num_threads(num_threads_) reduction(+:real_part) reduction(+:imag_part)
+#pragma omp parallel for if (num_states_ > omp_threshold_ && num_threads_ > 1) \
+    num_threads(num_threads_) reduction(+ : real_part)                         \
+    reduction(+ : imag_part)
     for (int_t i = 0; i < END; i++) {
       scalar_t amp = states_[i].ProposeFlip(proposal);
       if (amp.eps == 1) {
@@ -576,7 +588,9 @@ void Runner::metropolis_step(AER::RngEngine &rng) {
     }
   } else {
     const int_t END = num_states_;
-#pragma omp parallel for if(num_states_ > omp_threshold_ && num_threads_ > 1) num_threads(num_threads_) reduction(+:real_part) reduction(+:imag_part)
+#pragma omp parallel for if (num_states_ > omp_threshold_ && num_threads_ > 1) \
+    num_threads(num_threads_) reduction(+ : real_part)                         \
+    reduction(+ : imag_part)
     for (int_t i = 0; i < END; i++) {
       states_[i].AcceptFlip();
       scalar_t amp = states_[i].ProposeFlip(proposal);
@@ -630,7 +644,9 @@ complex_t Runner::amplitude(uint_t x_measure) {
   double real_part = 0., imag_part = 0.;
   // Splitting the reduction guarantees support on more OMP versions.
   const int_t END = num_states_;
-#pragma omp parallel for if(num_states_ > omp_threshold_ && num_threads_ > 1) num_threads(num_threads_) reduction(+:real_part) reduction(+:imag_part)
+#pragma omp parallel for if (num_states_ > omp_threshold_ && num_threads_ > 1) \
+    num_threads(num_threads_) reduction(+ : real_part)                         \
+    reduction(+ : imag_part)
   for (int_t i = 0; i < END; i++) {
     complex_t amplitude = states_[i].Amplitude(x_measure).to_complex();
     amplitude *= coefficients_[i];
@@ -638,6 +654,19 @@ complex_t Runner::amplitude(uint_t x_measure) {
     imag_part += amplitude.imag();
   }
   return {real_part, imag_part};
+}
+
+double Runner::get_probability(uint_t outcome, uint_t default_samples,
+                               uint_t repetitions, AER::RngEngine &rng) {
+
+  uint_t n_samples = std::llrint(0.5 * std::pow(n_qubits_, 2));
+  if (n_samples < default_samples) {
+    n_samples = default_samples;
+  }
+  double norm = norm_estimation(n_samples, repetitions, rng);
+  complex_t amp = amplitude(outcome);
+  double prob = (amp.real() * amp.real() + amp.imag() * amp.imag()) / norm;
+  return prob;
 }
 
 AER::Vector<complex_t> Runner::statevector() {

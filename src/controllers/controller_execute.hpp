@@ -29,23 +29,14 @@
 
 namespace AER {
 
-template <class controller_t, typename inputdata_t>
-Result controller_execute(const inputdata_t &qobj) {
-  controller_t controller;
-
+void initialize_libraries(const std::string &lib_dir) {
   // Fix for MacOS and OpenMP library double initialization crash.
   // Issue: https://github.com/Qiskit/qiskit-aer/issues/1
-  if (Parser<inputdata_t>::check_key("config", qobj)) {
-    std::string path;
-    const auto &config = Parser<inputdata_t>::get_value("config", qobj);
-    Parser<inputdata_t>::get_value(path, "library_dir", config);
-    Hacks::maybe_load_openmp(path);
-  }
-  return controller.execute(qobj);
+  Hacks::maybe_load_openmp(lib_dir);
 }
 
 template <class controller_t>
-Result controller_execute(std::vector<Circuit> &input_circs,
+Result controller_execute(std::vector<std::shared_ptr<Circuit>> &input_circs,
                           AER::Noise::NoiseModel &noise_model,
                           AER::Config &config) {
   controller_t controller;
@@ -67,7 +58,12 @@ Result controller_execute(std::vector<Circuit> &input_circs,
   //    pars = [par0, par1, ...] is a list of different parameterizations
   using pos_t = std::pair<int_t, int_t>;
   using exp_params_t = std::vector<std::pair<pos_t, std::vector<double>>>;
-  std::vector<exp_params_t> param_table = config.param_table;
+  std::vector<exp_params_t> &param_table = config.param_table;
+
+  // check if runtime binding is enable
+  bool runtime_parameter_bind = false;
+  if (config.runtime_parameter_bind_enable.has_value())
+    runtime_parameter_bind = config.runtime_parameter_bind_enable.value();
 
   // Validate parameterizations for number of circuis
   if (!param_table.empty() && param_table.size() != num_circs) {
@@ -75,66 +71,111 @@ Result controller_execute(std::vector<Circuit> &input_circs,
         R"(Invalid parameterized circuits: "parameterizations" length does not match number of circuits.)");
   }
 
-  std::vector<Circuit> circs;
+  std::vector<std::shared_ptr<Circuit>> circs;
+  std::vector<std::shared_ptr<Circuit>> template_circs;
 
+  using myclock_t = std::chrono::high_resolution_clock;
+  auto timer_start = myclock_t::now();
   try {
     // Load circuits
     for (size_t i = 0; i < num_circs; i++) {
       auto &circ = input_circs[i];
       if (param_table.empty() || param_table[i].empty()) {
         // Non parameterized circuit
-        circ.set_params(truncate);
-        circ.set_metadata(config, truncate);
+        circ->set_params(truncate);
+        circ->set_metadata(config, truncate);
         circs.push_back(circ);
+        template_circs.push_back(circ);
       } else {
-        // Get base circuit without truncation
-        circ.set_params(false);
-        circ.set_metadata(config, truncate);
         // Load different parameterizations of the initial circuit
-        const auto circ_params = param_table[i];
+        const auto &circ_params = param_table[i];
         const size_t num_params = circ_params[0].second.size();
-        const size_t num_instr = circ.ops.size();
-        for (size_t j = 0; j < num_params; j++) {
+        const size_t num_instr = circ->ops.size();
+
+        if (runtime_parameter_bind && num_params > 1) {
           // Make a copy of the initial circuit
-          Circuit param_circ = circ;
+          auto param_circ = std::make_shared<Circuit>(*circ);
+          param_circ->num_bind_params = num_params;
+
           for (const auto &params : circ_params) {
             const auto instr_pos = params.first.first;
             const auto param_pos = params.first.second;
             // Validation
             if (instr_pos == AER::Config::GLOBAL_PHASE_POS) {
               // negative position is for global phase
-              circ.global_phase_angle = params.second[j];
-            } else {
-              if (instr_pos >= num_instr) {
-                std::cout << "Invalid parameterization: instruction position "
-                             "out of range: "
-                          << instr_pos << std::endl;
-                throw std::invalid_argument(
-                    R"(Invalid parameterization: instruction position out of range)");
-              }
-              auto &op = param_circ.ops[instr_pos];
-              if (param_pos >= op.params.size()) {
-                throw std::invalid_argument(
-                    R"(Invalid parameterization: instruction param position out of range)");
-              }
-              if (j >= params.second.size()) {
-                throw std::invalid_argument(
-                    R"(Invalid parameterization: parameterization value out of range)");
-              }
-              // Update the param
-              op.params[param_pos] = params.second[j];
+              param_circ->global_phase_for_params.resize(num_params);
+              for (size_t j = 0; j < num_params; j++)
+                param_circ->global_phase_for_params[j] = params.second[j];
+            } else if ((uint_t)instr_pos >= num_instr) {
+              throw std::invalid_argument(
+                  R"(Invalid parameterized qobj: instruction position out of range)");
             }
+            auto &op = param_circ->ops[instr_pos];
+            if (!op.has_bind_params) {
+              if ((uint_t)param_pos >= op.params.size()) {
+                throw std::invalid_argument(
+                    R"(Invalid parameterized qobj: instruction param position out of range)");
+              }
+              // resize parameter array
+              uint_t stride = op.params.size();
+              op.params.resize(stride * num_params);
+              // populate default params to allocated params
+              for (size_t j = 1; j < num_params; j++) {
+                for (size_t k = 0; k < stride; k++)
+                  op.params[k + stride * j] = op.params[k];
+              }
+              op.has_bind_params = true;
+            }
+            uint_t stride = op.params.size() / num_params;
+            for (size_t j = 0; j < num_params; j++)
+              op.params[param_pos + stride * j] = params.second[j];
           }
           // Run truncation.
-          // TODO: Truncation should be performed and parameters should be
-          // resolved after it. However, parameters are associated with indices
-          // of instructions, which can be changed in truncation. Therefore,
-          // current implementation performs truncation for each parameter set.
-          if (truncate) {
-            param_circ.set_params(true);
-            param_circ.set_metadata(config, true);
+          param_circ->set_params(truncate);
+          param_circ->set_metadata(config, truncate);
+
+          circs.push_back(param_circ);
+          for (size_t j = 0; j < num_params; j++)
+            template_circs.push_back(circ);
+        } else {
+          for (size_t j = 0; j < num_params; j++) {
+            // Make a copy of the initial circuit
+            auto param_circ = std::make_shared<Circuit>(*circ);
+            for (const auto &params : circ_params) {
+              const auto instr_pos = params.first.first;
+              const auto param_pos = params.first.second;
+              // Validation
+              if (instr_pos == AER::Config::GLOBAL_PHASE_POS) {
+                // negative position is for global phase
+                circ->global_phase_angle = params.second[j];
+              } else {
+                if ((uint_t)instr_pos >= num_instr) {
+                  std::cout << "Invalid parameterization: instruction position "
+                               "out of range: "
+                            << instr_pos << std::endl;
+                  throw std::invalid_argument(
+                      R"(Invalid parameterization: instruction position out of range)");
+                }
+                auto &op = param_circ->ops[instr_pos];
+                if ((uint_t)param_pos >= op.params.size()) {
+                  throw std::invalid_argument(
+                      R"(Invalid parameterization: instruction param position out of range)");
+                }
+                if (j >= params.second.size()) {
+                  throw std::invalid_argument(
+                      R"(Invalid parameterization: parameterization value out of range)");
+                }
+                // Update the param
+                op.params[param_pos] = params.second[j];
+              }
+            }
+            // Run truncation.
+            param_circ->set_params(truncate);
+            param_circ->set_metadata(config, truncate);
+
+            circs.push_back(param_circ);
+            template_circs.push_back(circ);
           }
-          circs.push_back(std::move(param_circ));
         }
       }
     }
@@ -145,25 +186,40 @@ Result controller_execute(std::vector<Circuit> &input_circs,
     result.message = std::string("Failed to load circuits: ") + e.what();
     return result;
   }
-
   int_t seed = -1;
   uint_t seed_shift = 0;
 
   if (config.seed_simulator.has_value())
     seed = config.seed_simulator.value();
   else
-    seed = circs[0].seed;
+    seed = circs[0]->seed;
 
-  for (auto &circ : circs) {
-    circ.seed = seed + seed_shift;
-    seed_shift += 2113;
+  if (runtime_parameter_bind) {
+    for (auto &circ : circs) {
+      circ->seed = seed + seed_shift;
+      circ->seed_for_params.resize(circ->num_bind_params);
+      for (uint_t i = 0; i < circ->num_bind_params; i++) {
+        circ->seed_for_params[i] = seed + seed_shift;
+        seed_shift += 2113;
+      }
+    }
+  } else {
+    for (auto &circ : circs) {
+      circ->seed = seed + seed_shift;
+      seed_shift += 2113;
+    }
   }
+  auto time_taken =
+      std::chrono::duration<double>(myclock_t::now() - timer_start).count();
 
-  // Fix for MacOS and OpenMP library double initialization crash.
-  // Issue: https://github.com/Qiskit/qiskit-aer/issues/1
-  Hacks::maybe_load_openmp(config.library_dir);
   controller.set_config(config);
-  return controller.execute(circs, noise_model, config);
+  auto ret = controller.execute(circs, noise_model, config);
+
+  for (size_t i = 0; i < ret.results.size(); ++i)
+    ret.results[i].circ_id = template_circs[i]->circ_id;
+  ret.metadata.add(time_taken, "time_taken_parameter_binding");
+
+  return ret;
 }
 
 } // end namespace AER

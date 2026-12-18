@@ -1,6 +1,6 @@
 # This code is part of Qiskit.
 #
-# (C) Copyright IBM 2022.
+# (C) Copyright IBM 2022, 2023.
 #
 # This code is licensed under the Apache License, Version 2.0. You may
 # obtain a copy of this license in the LICENSE.txt file in the root directory
@@ -18,26 +18,74 @@ from __future__ import annotations
 
 from collections import defaultdict
 from collections.abc import Sequence
-from copy import copy
+from warnings import warn
 
 import numpy as np
-from qiskit.circuit import QuantumCircuit
+from qiskit.circuit import ParameterExpression, QuantumCircuit
 from qiskit.compiler import transpile
-from qiskit.opflow import PauliSumOp
-from qiskit.primitives import BaseEstimator, EstimatorResult
+from qiskit.primitives import BaseEstimatorV1, EstimatorResult
 from qiskit.primitives.primitive_job import PrimitiveJob
-from qiskit.primitives.utils import _circuit_key, _observable_key, init_observable
 from qiskit.providers import Options
-from qiskit.quantum_info import Pauli, PauliList
+from qiskit.quantum_info import Pauli, PauliList, SparsePauliOp
 from qiskit.quantum_info.operators.base_operator import BaseOperator
+from qiskit.quantum_info.operators.symplectic.base_pauli import BasePauli
 from qiskit.result.models import ExperimentResult
+from qiskit.transpiler import CouplingMap, PassManager
+from qiskit.transpiler.passes import (
+    ApplyLayout,
+    EnlargeWithAncilla,
+    FullAncillaAllocation,
+    Optimize1qGatesDecomposition,
+    SetLayout,
+)
+from qiskit.utils import deprecate_func
 
 from .. import AerError, AerSimulator
+from .sampler import _circuit_key
 
 
-class Estimator(BaseEstimator):
+def init_observable(observable: BaseOperator | str) -> SparsePauliOp:
+    """Initialize observable by converting the input to a :class:`~qiskit.quantum_info.SparsePauliOp`.
+
+    Args:
+        observable: The observable.
+
+    Returns:
+        The observable as :class:`~qiskit.quantum_info.SparsePauliOp`.
+
+    Raises:
+        AerError: when observable type cannot be converted to SparsePauliOp.
     """
-    Aer implmentation of Estimator.
+
+    if isinstance(observable, SparsePauliOp):
+        return observable
+    elif isinstance(observable, BaseOperator) and not isinstance(observable, BasePauli):
+        raise AerError(f"observable type not supported: {type(observable)}")
+    else:
+        if isinstance(observable, PauliList):
+            raise AerError(f"observable type not supported: {type(observable)}")
+        return SparsePauliOp(observable)
+
+
+def _observable_key(observable: SparsePauliOp) -> tuple:
+    """Private key function for SparsePauliOp.
+    Args:
+        observable: Input operator.
+
+    Returns:
+        Key for observables.
+    """
+    return (
+        observable.paulis.z.tobytes(),
+        observable.paulis.x.tobytes(),
+        observable.paulis.phase.tobytes(),
+        observable.coeffs.tobytes(),
+    )
+
+
+class Estimator(BaseEstimatorV1):
+    """
+    Aer implementation of Estimator.
 
     :Run Options:
         - **shots** (None or int) --
@@ -50,12 +98,21 @@ class Estimator(BaseEstimator):
     .. note::
         Precedence of seeding for ``seed_simulator`` is as follows:
 
-        1. ``seed_simulator`` in runtime (i.e. in :meth:`__call__`)
-        2. ``seed`` in runtime (i.e. in :meth:`__call__`)
+        1. ``seed_simulator`` in runtime (i.e. in :meth:`run`)
+        2. ``seed`` in runtime (i.e. in :meth:`run`)
         3. ``seed_simulator`` of ``backend_options``.
         4. default.
 
         ``seed`` is also used for sampling from a normal distribution when approximation is True.
+
+        When combined with the approximation option, we get the expectation values as follows:
+
+        * shots is None and approximation=False: Return an expectation value with sampling-noise w/
+          warning.
+        * shots is int and approximation=False: Return an expectation value with sampling-noise.
+        * shots is None and approximation=True: Return an exact expectation value.
+        * shots is int and approximation=True: Return expectation value with sampling-noise using a
+          normal distribution approximation.
     """
 
     def __init__(
@@ -74,12 +131,22 @@ class Estimator(BaseEstimator):
             transpile_options: Options passed to transpile.
             run_options: Options passed to run.
             approximation: If True, it calculates expectation values with normal distribution
-                approximation.
+                approximation. Note that this appproximation ignores readout errors.
             skip_transpilation: If True, transpilation is skipped.
             abelian_grouping: Whether the observable should be grouped into commuting.
                 If approximation is True, this parameter is ignored and assumed to be False.
         """
+        warn(
+            "Estimator has been deprecated as of Aer 0.15, please use EstimatorV2 instead.",
+            DeprecationWarning,
+            stacklevel=3,
+        )
         super().__init__(options=run_options)
+        # These three private attributes used to be created by super, but were deprecated in Qiskit
+        # 0.46. See https://github.com/Qiskit/qiskit/pull/11051
+        self._circuits = []
+        self._parameters = []
+        self._observables = []
 
         backend_options = {} if backend_options is None else backend_options
         method = (
@@ -90,7 +157,15 @@ class Estimator(BaseEstimator):
         self._transpile_options = Options()
         if transpile_options is not None:
             self._transpile_options.update_options(**transpile_options)
-        self.approximation = approximation
+        if not approximation:
+            warn(
+                "Option approximation=False is deprecated as of qiskit-aer 0.13. "
+                "It will be removed no earlier than 3 months after the release date. "
+                "Instead, use BackendEstimator from qiskit.primitives.",
+                DeprecationWarning,
+                stacklevel=3,
+            )
+        self._approximation = approximation
         self._skip_transpilation = skip_transpilation
         self._cache: dict[tuple[tuple[int], tuple[int], bool], tuple[dict, dict]] = {}
         self._transpiled_circuits: dict[int, QuantumCircuit] = {}
@@ -98,6 +173,34 @@ class Estimator(BaseEstimator):
         self._circuit_ids: dict[tuple, int] = {}
         self._observable_ids: dict[tuple, int] = {}
         self._abelian_grouping = abelian_grouping
+
+    @property
+    @deprecate_func(
+        since="0.13",
+        package_name="qiskit-aer",
+        is_property=True,
+    )
+    def approximation(self):
+        """The approximation property"""
+        return self._approximation
+
+    @approximation.setter
+    @deprecate_func(
+        since="0.13",
+        package_name="qiskit-aer",
+        is_property=True,
+    )
+    def approximation(self, approximation):
+        """Setter for approximation"""
+        if not approximation:
+            warn(
+                "Option approximation=False is deprecated as of qiskit-aer 0.13. "
+                "It will be removed no earlier than 3 months after the release date. "
+                "Instead, use BackendEstimator from qiskit.primitives.",
+                DeprecationWarning,
+                stacklevel=3,
+            )
+        self._approximation = approximation
 
     def _call(
         self,
@@ -110,7 +213,7 @@ class Estimator(BaseEstimator):
         if seed is not None:
             run_options.setdefault("seed_simulator", seed)
 
-        if self.approximation:
+        if self._approximation:
             return self._compute_with_approximation(
                 circuits, observables, parameter_values, run_options, seed
             )
@@ -120,7 +223,7 @@ class Estimator(BaseEstimator):
     def _run(
         self,
         circuits: Sequence[QuantumCircuit],
-        observables: Sequence[BaseOperator | PauliSumOp],
+        observables: Sequence[BaseOperator],
         parameter_values: Sequence[Sequence[float]],
         **run_options,
     ) -> PrimitiveJob:
@@ -145,14 +248,27 @@ class Estimator(BaseEstimator):
                 self._observable_ids[_observable_key(observable)] = len(self._observables)
                 self._observables.append(observable)
         job = PrimitiveJob(
-            self._call, circuit_indices, observable_indices, parameter_values, **run_options
+            self._call,
+            circuit_indices,
+            observable_indices,
+            parameter_values,
+            **run_options,
         )
-        job.submit()
+        # The public submit method was removed in Qiskit 0.46
+        (job.submit if hasattr(job, "submit") else job._submit)()  # pylint: disable=no-member
         return job
 
     def _compute(self, circuits, observables, parameter_values, run_options):
+        if "shots" in run_options and run_options["shots"] is None:
+            warn(
+                "If `shots` is None and `approximation` is False, "
+                "the number of shots is automatically set to backend options' "
+                f"shots={self._backend.options.shots}.",
+                RuntimeWarning,
+            )
+
         # Key for cache
-        key = (tuple(circuits), tuple(observables), self.approximation)
+        key = (tuple(circuits), tuple(observables), self._approximation)
 
         # Create expectation value experiments.
         if key in self._cache:  # Use a cache
@@ -173,7 +289,7 @@ class Estimator(BaseEstimator):
             # Group and create measurement circuit
             for circ_ind, obs_indices in circ_obs_map.items():
                 pauli_list = sum(
-                    [self._observables[obs_ind].paulis for obs_ind in obs_indices]
+                    self._observables[obs_ind].paulis for obs_ind in obs_indices
                 ).unique()
                 if self._abelian_grouping:
                     pauli_lists = pauli_list.group_commuting(qubit_wise=True)
@@ -213,7 +329,7 @@ class Estimator(BaseEstimator):
         if experiments:
             results = (
                 self._backend.run(
-                    circuits=experiments,
+                    experiments,
                     parameter_binds=parameter_binds if any(parameter_binds) else None,
                     **run_options,
                 )
@@ -275,11 +391,20 @@ class Estimator(BaseEstimator):
                 meas_circuit.h(qarg)
             meas_circuit.measure(qarg, clbit)
         meas_circuit.metadata = {"basis": basis}
+
         if self._skip_transpilation:
             return meas_circuit
-        transpile_opts = copy(self._transpile_options)
-        transpile_opts.update_options(initial_layout=self._layouts[circuit_index])
-        return transpile(meas_circuit, self._backend, **transpile_opts.__dict__)
+
+        layout = self._layouts[circuit_index]
+        passmanager = PassManager([SetLayout(layout)])
+        opt1q = Optimize1qGatesDecomposition(target=self._backend.target)
+        passmanager.append(opt1q)
+        if isinstance(self._backend.coupling_map, CouplingMap):
+            coupling_map = self._backend.coupling_map
+            passmanager.append(FullAncillaAllocation(coupling_map))
+            passmanager.append(EnlargeWithAncilla())
+        passmanager.append(ApplyLayout())
+        return passmanager.run(meas_circuit)
 
     @staticmethod
     def _combine_circs(circuit: QuantumCircuit, meas_circuits: list[QuantumCircuit]):
@@ -299,14 +424,12 @@ class Estimator(BaseEstimator):
 
         result_index = 0
         for _circ_ind, basis_map in exp_map.items():
-            for _basis_ind, (_, param_vals) in basis_map.items():
+            for _basis_ind, (_, (_, param_vals)) in enumerate(basis_map.items()):
                 if circ_ind == _circ_ind and basis_ind == _basis_ind:
                     result_index += param_vals.index(param_val)
                     return result_index
                 result_index += len(param_vals)
-        raise AerError(
-            "Bug. Please report from isssue: https://github.com/Qiskit/qiskit-aer/issues"
-        )
+        raise AerError("Bug. Please report from issue: https://github.com/Qiskit/qiskit-aer/issues")
 
     def _create_post_processing(
         self, circuits, observables, parameter_values, obs_maps, exp_map
@@ -343,56 +466,77 @@ class Estimator(BaseEstimator):
         self, circuits, observables, parameter_values, run_options, seed
     ):
         # Key for cache
-        key = (tuple(circuits), tuple(observables), self.approximation)
-        parameter_binds = []
+        key = (tuple(circuits), tuple(observables), self._approximation)
         shots = run_options.pop("shots", None)
+
         # Create expectation value experiments.
         if key in self._cache:  # Use a cache
-            experiments, experiment_data = self._cache[key]
+            parameter_binds = defaultdict(dict)
             for i, j, value in zip(circuits, observables, parameter_values):
                 self._validate_parameter_length(value, i)
-                parameter_binds.append({k: [v] for k, v in zip(self._parameters[i], value)})
+                for k, v in zip(self._parameters[i], value):
+                    if k in parameter_binds[(i, j)]:
+                        parameter_binds[(i, j)][k].append(v)
+                    else:
+                        parameter_binds[(i, j)][k] = [v]
+            experiment_manager = self._cache[key]
+            experiment_manager.parameter_binds = list(parameter_binds.values())
         else:
             self._transpile_circuits(circuits)
-            experiments = []
-            experiment_data = []
+            experiment_manager = _ExperimentManager()
             for i, j, value in zip(circuits, observables, parameter_values):
                 self._validate_parameter_length(value, i)
-                circuit = (
-                    self._circuits[i].copy()
-                    if self._skip_transpilation
-                    else self._transpiled_circuits[i].copy()
-                )
-                observable = self._observables[j]
-                experiment_data.append(observable)
-                if shots is None:
-                    circuit.save_expectation_value(observable, self._layouts[i])
+                if (i, j) in experiment_manager.keys:
+                    key_index = experiment_manager.keys.index((i, j))
+                    circuit = experiment_manager.experiment_circuits[key_index]
                 else:
-                    for term_ind, pauli in enumerate(observable.paulis):
-                        circuit.save_expectation_value(pauli, self._layouts[i], label=str(term_ind))
-                experiments.append(circuit)
-                parameter_binds.append({k: [v] for k, v in zip(self._parameters[i], value)})
-            self._cache[key] = (experiments, experiment_data)
-        parameter_binds = parameter_binds if any(parameter_binds) else None
+                    circuit = (
+                        self._circuits[i].copy()
+                        if self._skip_transpilation
+                        else self._transpiled_circuits[i].copy()
+                    )
+                    observable = self._observables[j]
+                    if shots is None:
+                        circuit.save_expectation_value(observable, self._layouts[i])
+                    else:
+                        for term_ind, pauli in enumerate(observable.paulis):
+                            circuit.save_expectation_value(
+                                pauli, self._layouts[i], label=str(term_ind)
+                            )
+                experiment_manager.append(
+                    key=(i, j),
+                    parameter_bind=dict(zip(self._parameters[i], value)),
+                    experiment_circuit=circuit,
+                )
+
+            self._cache[key] = experiment_manager
         result = self._backend.run(
-            experiments, parameter_binds=parameter_binds, **run_options
+            experiment_manager.experiment_circuits,
+            parameter_binds=experiment_manager.parameter_binds,
+            **run_options,
         ).result()
 
         # Post processing (calculate expectation values)
         if shots is None:
-            expectation_values = [result.data(i)["expectation_value"] for i in range(len(circuits))]
+            expectation_values = [
+                result.data(i)["expectation_value"] for i in experiment_manager.experiment_indices
+            ]
             metadata = [
-                {"simulator_metadata": result.results[i].metadata} for i in range(len(experiments))
+                {"simulator_metadata": result.results[i].metadata}
+                for i in experiment_manager.experiment_indices
             ]
         else:
             expectation_values = []
             rng = np.random.default_rng(seed)
             metadata = []
-            for i in range(len(experiments)):
+            experiment_indices = experiment_manager.experiment_indices
+            for i in range(len(experiment_manager)):
                 combined_expval = 0.0
                 combined_var = 0.0
-                coeffs = np.real_if_close(experiment_data[i].coeffs)
-                for term_ind, expval in result.data(i).items():
+                result_index = experiment_indices[i]
+                observable_key = experiment_manager.get_observable_key(i)
+                coeffs = np.real_if_close(self._observables[observable_key].coeffs)
+                for term_ind, expval in result.data(result_index).items():
                     var = 1 - expval**2
                     coeff = coeffs[int(term_ind)]
                     combined_expval += expval * coeff
@@ -404,7 +548,7 @@ class Estimator(BaseEstimator):
                     {
                         "variance": np.real_if_close(combined_var).item(),
                         "shots": shots,
-                        "simulator_metadata": result.results[i].metadata,
+                        "simulator_metadata": result.results[result_index].metadata,
                     }
                 )
 
@@ -433,6 +577,7 @@ class Estimator(BaseEstimator):
                 circuit = self._circuits[i].copy()
                 circuit.measure_all()
                 num_qubits = circuit.num_qubits
+                self._backend.set_max_qubits(num_qubits)
                 circuit = self._transpile(circuit)
                 bit_map = {bit: index for index, bit in enumerate(circuit.qubits)}
                 layout = [bit_map[qr[0]] for _, qr, _ in circuit[-num_qubits:]]
@@ -457,7 +602,10 @@ def _expval_with_variance(counts) -> tuple[float, float]:
 
 class _PostProcessing:
     def __init__(
-        self, result_indices: list[int], paulis: list[PauliList], coeffs: list[list[float]]
+        self,
+        result_indices: list[int],
+        paulis: list[PauliList],
+        coeffs: list[list[float]],
     ):
         self._result_indices = result_indices
         self._paulis = paulis
@@ -484,7 +632,12 @@ class _PostProcessing:
                 result = results[c_i]
                 count = result.data.counts
                 shots = sum(count.values())
-                basis = result.header.metadata["basis"]
+                # added for compatibility with qiskit 1.4 (metadata as attribute)
+                # and qiskit 2.0 (header as dict)
+                try:
+                    basis = result.header.metadata["basis"]
+                except AttributeError:
+                    basis = result.header["metadata"]["basis"]
                 indices = np.where(basis.z | basis.x)[0]
                 measured_paulis = PauliList.from_symplectic(
                     paulis.z[:, indices], paulis.x[:, indices], 0
@@ -552,3 +705,47 @@ def _paulis2basis(paulis: PauliList) -> Pauli:
             np.logical_or.reduce(paulis.x),  # pylint:disable=no-member
         )
     )
+
+
+class _ExperimentManager:
+    def __init__(self):
+        self.keys: list[tuple[int, int]] = []
+        self.experiment_circuits: list[QuantumCircuit] = []
+        self.parameter_binds: list[dict[ParameterExpression, list[float]]] = []
+        self._input_indices: list[list[int]] = []
+        self._num_experiment: int = 0
+
+    def __len__(self):
+        return self._num_experiment
+
+    @property
+    def experiment_indices(self):
+        """indices of experiments"""
+        return np.argsort(sum(self._input_indices, [])).tolist()
+
+    def append(
+        self,
+        key: tuple[int, int],
+        parameter_bind: dict[ParameterExpression, float],
+        experiment_circuit: QuantumCircuit,
+    ):
+        """append experiments"""
+        if key in self.keys and parameter_bind:
+            key_index = self.keys.index(key)
+            for k, vs in self.parameter_binds[key_index].items():
+                vs.append(parameter_bind[k])
+            self._input_indices[key_index].append(self._num_experiment)
+        else:
+            self.experiment_circuits.append(experiment_circuit)
+            self.keys.append(key)
+            self.parameter_binds.append({k: [v] for k, v in parameter_bind.items()})
+            self._input_indices.append([self._num_experiment])
+
+        self._num_experiment += 1
+
+    def get_observable_key(self, index):
+        """return key of observables"""
+        for i, inputs in enumerate(self._input_indices):
+            if index in inputs:
+                return self.keys[i][1]
+        raise AerError("Unexpected behavior.")

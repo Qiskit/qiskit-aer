@@ -10,28 +10,27 @@
 # copyright notice, and modified files need to carry a notice indicating
 # that they have been altered from the originals.
 """
-Qiskit Aer qasm simulator backend.
+Aer qasm simulator backend.
 """
 
 import copy
 import logging
 from qiskit.providers.options import Options
-from qiskit.providers.models import QasmBackendConfiguration
-from qiskit.providers.backend import BackendV2, BackendV1
-from qiskit.transpiler.target import target_to_backend_properties
+from qiskit.providers.backend import BackendV2
 
 from ..version import __version__
 from .aerbackend import AerBackend, AerError
+from .backendconfiguration import AerBackendConfiguration
+from .backendproperties import target_to_backend_properties
 from .backend_utils import (
     cpp_execute_circuits,
-    cpp_execute_qobj,
     available_methods,
     available_devices,
     MAX_QUBITS_STATEVECTOR,
     BASIS_GATES,
 )
 
-# pylint: disable=import-error, no-name-in-module
+# pylint: disable=import-error, no-name-in-module, abstract-method
 from .controller_wrappers import aer_controller_execute
 
 logger = logging.getLogger(__name__)
@@ -170,6 +169,10 @@ class AerSimulator(AerBackend):
     If AerSimulator is built with cuStateVec support, cuStateVec APIs are enabled
     by setting ``cuStateVec_enable=True``.
 
+    * ``target_gpus`` (list): List of GPU's IDs starting from 0 sets
+      the target GPUs used for the simulation.
+      If this option is not specified, all the available GPUs are used for
+      chunks/shots distribution.
 
     **Additional Backend Options**
 
@@ -208,7 +211,6 @@ class AerSimulator(AerBackend):
       qubits which do not affect the simulation outcome from the simulated
       circuits (Default: True).
 
-
     * ``zero_threshold`` (double): Sets the threshold for truncating
       small values to zero in the result data (Default: 1e-10).
 
@@ -220,7 +222,7 @@ class AerSimulator(AerBackend):
       maximum will be set to the number of CPU cores (Default: 0).
 
     * ``max_parallel_experiments`` (int): Sets the maximum number of
-      qobj experiments that may be executed in parallel up to the
+      experiments that may be executed in parallel up to the
       max_parallel_threads value. If set to 1 parallel circuit
       execution will be disabled. If set to 0 the maximum will be
       automatically set to max_parallel_threads (Default: 1).
@@ -234,10 +236,11 @@ class AerSimulator(AerBackend):
       experiment execution (Default: 0).
 
     * ``max_memory_mb`` (int): Sets the maximum size of memory
-      to store a state vector. If a state vector needs more, an error
-      is thrown. In general, a state vector of n-qubits uses 2^n complex
-      values (16 Bytes). If set to 0, the maximum will be automatically
-      set to the system memory size (Default: 0).
+      to store quantum states. If quantum states need more, an error
+      is thrown unless -1 is set. In general, a state vector of n-qubits
+      uses 2^n complex values (16 Bytes).
+      If set to 0, the maximum will be automatically set to
+      the system memory size (Default: 0).
 
     * ``cuStateVec_enable`` (bool): This option enables accelerating by
       cuStateVec library of cuQuantum from NVIDIA, that has highly optimized
@@ -288,6 +291,40 @@ class AerSimulator(AerBackend):
       threads per GPU. This parameter is used to optimize Pauli noise
       simulation with multiple-GPUs (Default: 1).
 
+    * ``shot_branching_enable`` (bool): This option enables/disables
+      applying shot-branching technique to speed up multi-shots of dynamic
+      circutis simulations or circuits simulations with noise models.
+      (Default: False).
+      Starting from single state shared with multiple shots and
+      state will be branched dynamically at runtime.
+      This option can decrease runs of shots if there will be less branches
+      than number of total shots.
+      This option is available for ``"statevector"``, ``"density_matrix"``
+      and ``"tensor_network"``.
+      WARNING: `shot_branching` option is unstable on MacOS currently
+
+    * ``shot_branching_sampling_enable`` (bool): This option enables/disables
+      applying sampling measure if the input circuit has all the measure
+      operations at the end of the circuit. (Default: False).
+      Because measure operation branches state into 2 states, it is not
+      efficient to apply branching for measure.
+      Sampling measure improves speed to get counts for multiple-shots
+      sharing the same state.
+      Note that the counts obtained by sampling measure may not be as same as
+      the counts calculated by multiple measure operations,
+      becuase sampling measure takes only one randome number per shot.
+      This option is available for ``"statevector"``, ``"density_matrix"``
+      and ``"tensor_network"``.
+
+    * ``accept_distributed_results`` (bool): This option enables storing
+      results independently in each process (Default: None).
+
+    * ``runtime_parameter_bind_enable`` (bool): If this option is True
+      parameters are bound at runtime by using multi-shots without constructing
+      circuits for each parameters. For GPU this option can be used with
+      ``batched_shots_gpu`` to run with multiple parameters in a batch.
+      (Default: False).
+
     These backend options only apply when using the ``"statevector"``
     simulation method:
 
@@ -308,8 +345,7 @@ class AerSimulator(AerBackend):
     simulation method:
 
     * ``stabilizer_max_snapshot_probabilities`` (int): set the maximum
-      qubit number for the
-      `qiskit_aer.extensions.SnapshotProbabilities`
+      qubit number for the :class:`~qiskit_aer.library.SaveProbabilities`
       instruction (Default: 32).
 
     These backend options only apply when using the ``"extended_stabilizer"``
@@ -335,7 +371,7 @@ class AerSimulator(AerBackend):
         is sparse. The overall runtime scales as Sn^{2}.
 
       - ``"norm_estimation"``: An alternative sampling method using
-        random state inner products to estimate outcome probabilites. This
+        random state inner products to estimate outcome probabilities. This
         method requires twice as much memory, and significantly longer
         runtimes, but gives accurate results on circuits with sparse
         output distributions. The overall runtime scales as Sn^{3}m^{3}.
@@ -398,7 +434,7 @@ class AerSimulator(AerBackend):
         shots, and a large number of qubits, with complexity around
         O(n * D^2) per shot.
 
-    * ``mps_log_data`` (str): if True, output logging data of the MPS
+    * ``mps_log_data`` (bool): if True, output logging data of the MPS
       structure: bond dimensions and values discarded during approximation.
       (Default: False)
 
@@ -406,6 +442,16 @@ class AerSimulator(AerBackend):
       qubits when internal swaps are inserted for a 2-qubit gate.
       Possible values are "mps_swap_right" and "mps_swap_left".
       (Default: "mps_swap_left")
+
+    * ``chop_threshold`` (float): This option sets a threshold for
+      truncating snapshots (Default: 1e-8).
+
+    * ``mps_parallel_threshold`` (int): This option sets OMP number threshold (Default: 14).
+
+    * ``mps_omp_threads`` (int): This option sets the number of OMP threads (Default: 1).
+
+    * ``mps_lapack`` (bool): This option indicates to compute the SVD function
+      using OpenBLAS/Lapack interface (Default: False).
 
     These backend options only apply when using the ``tensor_network``
     simulation method:
@@ -475,6 +521,10 @@ class AerSimulator(AerBackend):
                 "while_loop",
                 "break_loop",
                 "continue_loop",
+                "initialize",
+                "reset",
+                "switch_case",
+                "delay",
             ]
         ),
         "density_matrix": sorted(
@@ -497,6 +547,9 @@ class AerSimulator(AerBackend):
                 "while_loop",
                 "break_loop",
                 "continue_loop",
+                "reset",
+                "switch_case",
+                "delay",
             ]
         ),
         "matrix_product_state": sorted(
@@ -521,6 +574,10 @@ class AerSimulator(AerBackend):
                 "while_loop",
                 "break_loop",
                 "continue_loop",
+                "initialize",
+                "reset",
+                "switch_case",
+                "delay",
             ]
         ),
         "stabilizer": sorted(
@@ -542,6 +599,9 @@ class AerSimulator(AerBackend):
                 "while_loop",
                 "break_loop",
                 "continue_loop",
+                "reset",
+                "switch_case",
+                "delay",
             ]
         ),
         "extended_stabilizer": sorted(
@@ -550,6 +610,9 @@ class AerSimulator(AerBackend):
                 "qerror_loc",
                 "roerror",
                 "save_statevector",
+                "save_amplitudes_sq",
+                "reset",
+                "delay",
             ]
         ),
         "unitary": sorted(
@@ -557,6 +620,8 @@ class AerSimulator(AerBackend):
                 "save_state",
                 "save_unitary",
                 "set_unitary",
+                "reset",
+                "delay",
             ]
         ),
         "superop": sorted(
@@ -568,6 +633,8 @@ class AerSimulator(AerBackend):
                 "save_state",
                 "save_superop",
                 "set_superop",
+                "reset",
+                "delay",
             ]
         ),
         "tensor_network": sorted(
@@ -589,6 +656,10 @@ class AerSimulator(AerBackend):
                 "save_statevector_dict",
                 "set_statevector",
                 "set_density_matrix",
+                "initialize",
+                "reset",
+                "switch_case",
+                "delay",
             ]
         ),
     }
@@ -613,10 +684,9 @@ class AerSimulator(AerBackend):
         "simulator": True,
         "local": True,
         "conditional": True,
-        "open_pulse": False,
         "memory": True,
         "max_shots": int(1e6),
-        "description": "A C++ QasmQobj simulator with noise",
+        "description": "A C++ Qasm simulator with noise",
         "coupling_map": None,
         "basis_gates": BASIS_GATES["automatic"],
         "custom_instructions": _CUSTOM_INSTR["automatic"],
@@ -641,30 +711,51 @@ class AerSimulator(AerBackend):
 
     _AVAILABLE_DEVICES = None
 
-    def __init__(self, configuration=None, properties=None, provider=None, **backend_options):
+    def __init__(
+        self, configuration=None, properties=None, provider=None, target=None, **backend_options
+    ):
         self._controller = aer_controller_execute()
 
         # Update available methods and devices for class
         if AerSimulator._AVAILABLE_DEVICES is None:
-            AerSimulator._AVAILABLE_DEVICES = available_devices(
-                self._controller, AerSimulator._SIMULATION_DEVICES
-            )
+            AerSimulator._AVAILABLE_DEVICES = available_devices(self._controller)
         if AerSimulator._AVAILABLE_METHODS is None:
             AerSimulator._AVAILABLE_METHODS = available_methods(
-                self._controller, AerSimulator._SIMULATION_METHODS, AerSimulator._AVAILABLE_DEVICES
+                AerSimulator._SIMULATION_METHODS, AerSimulator._AVAILABLE_DEVICES
             )
 
         # Default configuration
         if configuration is None:
-            configuration = QasmBackendConfiguration.from_dict(AerSimulator._DEFAULT_CONFIGURATION)
+            configuration = AerBackendConfiguration.from_dict(AerSimulator._DEFAULT_CONFIGURATION)
+
+        # set backend name from method and device in option
+        if "from" not in configuration.backend_name:
+            method = "automatic"
+            device = "CPU"
+            for key, value in backend_options.items():
+                if key == "method":
+                    method = value
+                if key == "device":
+                    device = value
+            if method not in [None, "automatic"]:
+                configuration.backend_name += f"_{method}"
+            if device not in [None, "CPU"]:
+                configuration.backend_name += f"_{device}".lower()
 
         # Cache basis gates since computing the intersection
         # of noise model, method, and config gates is expensive.
         self._cached_basis_gates = self._BASIS_GATES["automatic"]
 
         super().__init__(
-            configuration, properties=properties, provider=provider, backend_options=backend_options
+            configuration,
+            properties=properties,
+            provider=provider,
+            target=target,
+            backend_options=backend_options,
         )
+
+        if "basis_gates" in backend_options.items():
+            self._check_basis_gates(backend_options["basis_gates"])
 
     @classmethod
     def _default_options(cls):
@@ -702,6 +793,9 @@ class AerSimulator(AerBackend):
             batched_shots_gpu=False,
             batched_shots_gpu_max_qubits=16,
             num_threads_per_device=1,
+            # multi-shot branching
+            shot_branching_enable=False,
+            shot_branching_sampling_enable=False,
             # statevector options
             statevector_parallel_threshold=14,
             statevector_sample_measure_opt=10,
@@ -724,9 +818,12 @@ class AerSimulator(AerBackend):
             chop_threshold=1e-8,
             mps_parallel_threshold=14,
             mps_omp_threads=1,
+            mps_lapack=False,
             # tensor network options
             tensor_network_num_sampling_qubits=10,
             use_cuTensorNet_autotuning=False,
+            # parameter binding
+            runtime_parameter_bind_enable=False,
         )
 
     def __repr__(self):
@@ -738,49 +835,31 @@ class AerSimulator(AerBackend):
         pad = " " * (len(self.__class__.__name__) + 1)
         return f"{display[:-1]}\n{pad}noise_model={repr(noise_model)})"
 
-    def name(self):
-        """Format backend name string for simulator"""
-        name = self._configuration.backend_name
-        method = getattr(self.options, "method", None)
-        if method not in [None, "automatic"]:
-            name += f"_{method}"
-        device = getattr(self.options, "device", None)
-        if device not in [None, "CPU"]:
-            name += f"_{device}".lower()
-        return name
-
     @classmethod
     def from_backend(cls, backend, **options):
         """Initialize simulator from backend."""
         if isinstance(backend, BackendV2):
-            configuration = QasmBackendConfiguration(
-                backend_name=f"'aer_simulator({backend.name})",
+            if backend.description is None:
+                description = "created by AerSimulator.from_backend"
+            else:
+                description = backend.description
+
+            configuration = AerBackendConfiguration(
+                backend_name=f"aer_simulator_from({backend.name})",
                 backend_version=backend.backend_version,
                 n_qubits=backend.num_qubits,
                 basis_gates=backend.operation_names,
                 gates=[],
-                local=True,
-                simulator=True,
-                conditional=True,
-                open_pulse=False,
-                memory=False,
                 max_shots=int(1e6),
                 coupling_map=list(backend.coupling_map.get_edges()),
                 max_experiments=backend.max_circuits,
+                description=description,
             )
             properties = target_to_backend_properties(backend.target)
-        elif isinstance(backend, BackendV1):
-            # Get configuration and properties from backend
-            configuration = copy.copy(backend.configuration())
-            properties = copy.copy(backend.properties())
-
-            # Customize configuration name
-            name = configuration.backend_name
-            configuration.backend_name = f"aer_simulator({name})"
+            target = backend.target
         else:
             raise TypeError(
-                "The backend argument requires a BackendV2 or BackendV1 object, "
-                f"not a {type(backend)} object"
+                "The backend argument requires a BackendV2 object, " f"not a {type(backend)} object"
             )
         # Use automatic noise model if none is provided
         if "noise_model" not in options:
@@ -793,7 +872,7 @@ class AerSimulator(AerBackend):
                 options["noise_model"] = noise_model
 
         # Initialize simulator
-        sim = cls(configuration=configuration, properties=properties, **options)
+        sim = cls(configuration=configuration, properties=properties, target=target, **options)
         return sim
 
     def available_methods(self):
@@ -802,6 +881,8 @@ class AerSimulator(AerBackend):
 
     def available_devices(self):
         """Return the available simulation methods."""
+        if "_gpu" in self.name:
+            return ["GPU"]
         return copy.copy(self._AVAILABLE_DEVICES)
 
     def configuration(self):
@@ -813,31 +894,19 @@ class AerSimulator(AerBackend):
         config = copy.copy(self._configuration)
         for key, val in self._options_configuration.items():
             setattr(config, key, val)
+
+        method = getattr(self.options, "method", "automatic")
+
         # Update basis gates based on custom options, config, method,
         # and noise model
-        config.custom_instructions = self._CUSTOM_INSTR[
-            getattr(self.options, "method", "automatic")
-        ]
+        config.custom_instructions = self._CUSTOM_INSTR[method]
         config.basis_gates = self._cached_basis_gates + config.custom_instructions
-        # Update simulator name
-        config.backend_name = self.name()
         return config
 
     def _execute_circuits(self, aer_circuits, noise_model, config):
         """Execute circuits on the backend."""
         ret = cpp_execute_circuits(self._controller, aer_circuits, noise_model, config)
         return ret
-
-    def _execute_qobj(self, qobj):
-        """Execute a qobj on the backend.
-
-        Args:
-            qobj (QasmQobj): simulator input.
-
-        Returns:
-            dict: return a dictionary of results.
-        """
-        return cpp_execute_qobj(self._controller, qobj)
 
     def set_option(self, key, value):
         if key == "custom_instructions":
@@ -850,31 +919,33 @@ class AerSimulator(AerBackend):
                     f" are: {self.available_methods()}"
                 )
             self._set_method_config(value)
+        if key == "basis_gates":
+            self._check_basis_gates(value)
+
         super().set_option(key, value)
         if key in ["method", "noise_model", "basis_gates"]:
             self._cached_basis_gates = self._basis_gates()
 
-    def _validate(self, qobj):
-        """Semantic validations of the qobj which cannot be done via schemas.
-
-        Warn if no measure or save instructions in run circuits.
-        """
-        for experiment in qobj.experiments:
-            # If circuit does not contain measurement or save
-            # instructions raise a warning
-            no_data = True
-            for op in experiment.instructions:
-                if op.name == "measure" or op.name[:5] == "save_":
-                    no_data = False
-                    break
-            if no_data:
-                logger.warning(
-                    'No measure or save instruction in circuit "%s": ' "results will be empty.",
-                    experiment.header.name,
-                )
+        # update backend name
+        if key in ["method", "device"]:
+            if "from" not in self.name:
+                if key == "method":
+                    self.name = "aer_simulator"
+                    if value != "automatic":
+                        self.name += f"_{value}"
+                        device = getattr(self.options, "device", "CPU")
+                        if device != "CPU":
+                            self.name += f"_{device}".lower()
+                if key == "device":
+                    method = getattr(self.options, "method", "auto")
+                    self.name = "aer_simulator"
+                    if method != "automatic":
+                        self.name += f"_{method}"
+                        if value != "CPU":
+                            self.name += f"_{value}".lower()
 
     def _basis_gates(self):
-        """Return simualtor basis gates.
+        """Return simulator basis gates.
 
         This will be the option value of basis gates if it was set,
         otherwise it will be the intersection of the configuration, noise model
@@ -946,3 +1017,11 @@ class AerSimulator(AerBackend):
 
         self._set_configuration_option("description", description)
         self._set_configuration_option("n_qubits", n_qubits)
+
+    def _check_basis_gates(self, basis_gates):
+        method = getattr(self.options, "method", "automatic")
+        # check if basis_gates contains non-supported gates
+        if method != "automatic":
+            for gate in basis_gates:
+                if gate not in self._BASIS_GATES[method]:
+                    raise AerError(f"Invalid gate {gate} for simulation method {method}.")

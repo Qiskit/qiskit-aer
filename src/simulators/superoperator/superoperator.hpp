@@ -53,13 +53,19 @@ public:
   //-----------------------------------------------------------------------
 
   // Set the size of the vector in terms of qubit number
-  void set_num_qubits(size_t num_qubits);
+  void set_num_qubits(size_t num_qubits) override;
 
   // Returns the number of qubits for the superoperator
   virtual uint_t num_qubits() const override { return num_qubits_; }
 
   // Initialize to the identity superoperator
   void initialize();
+
+  // initialize from existing state (copy)
+  void initialize(const Superoperator<data_t> &obj) {
+    BaseDensity::copy_qv(obj);
+    num_qubits_ = obj.num_qubits_;
+  }
 
   // Initializes the vector to a custom initial state.
   // The matrix can either be superoperator matrix or unitary matrix.

@@ -8,9 +8,14 @@
 """
 AerSimulator Integration Tests
 """
+
 from ddt import ddt
-from qiskit import transpile, QuantumCircuit, Aer
-from qiskit.providers.fake_provider import FakeQuito
+
+import qiskit
+from qiskit import transpile, QuantumCircuit
+
+from qiskit.providers.fake_provider import GenericBackendV2
+
 from qiskit_aer.noise import NoiseModel
 from test.terra.backends.simulator_test_case import SimulatorTestCase, supported_methods
 
@@ -46,7 +51,7 @@ class TestTruncateQubits(SimulatorTestCase):
         return circuit
 
     def device_backend(self):
-        return FakeQuito()
+        return GenericBackendV2(num_qubits=5)
 
     def test_truncate_ideal_sparse_circuit(self):
         """Test qubit truncation for large circuit with unused qubits."""
@@ -87,7 +92,7 @@ class TestTruncateQubits(SimulatorTestCase):
         result = backend.run(circuit, shots=1).result()
         metadata = result.results[0].metadata
         self.assertEqual(metadata["num_qubits"], 2)
-        self.assertEqual(metadata["active_input_qubits"], [0, 1])
+        self.assertEqual(len(metadata["active_input_qubits"]), 2)
 
     def test_truncate_non_measured_qubits(self):
         """Test truncation of non-measured uncoupled qubits."""
@@ -114,14 +119,19 @@ class TestTruncateQubits(SimulatorTestCase):
             [8, 9],
             [9, 0],
         ]
+        # original circuit has 4 qubits.
+        # transpile circuit to have > #qubits than backend
+        circuit = transpile(self.create_circuit_for_truncate(), coupling_map=coupling_map)
+
+        # 5-qubit backend
         noise_model = NoiseModel.from_backend(self.device_backend())
         backend = self.backend(noise_model=noise_model, enable_truncation=False)
-        circuit = transpile(self.create_circuit_for_truncate(), backend, coupling_map=coupling_map)
 
+        # backend.run does not truncate
         result = backend.run(circuit, shots=100).result()
         metadata = result.results[0].metadata
         self.assertEqual(metadata["num_qubits"], 10)
-        self.assertEqual(metadata["active_input_qubits"], list(range(4)))
+        self.assertEqual(len(metadata["active_input_qubits"]), 4)
 
     def test_truncate_connected_qubits(self):
         """Test truncation isn't applied to coupled qubits."""

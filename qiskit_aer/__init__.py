@@ -32,7 +32,6 @@ Simulator Backends
     :toctree: ../stubs/
 
     AerSimulator
-    PulseSimulator
 
 Legacy Simulator Backends
 =========================
@@ -53,9 +52,6 @@ Exceptions
 """
 
 import platform
-import sys
-import warnings
-
 
 # https://github.com/Qiskit/qiskit-aer/issues/1
 # Because of this issue, we need to make sure that Numpy's OpenMP library is initialized
@@ -68,24 +64,14 @@ if platform.system() == "Darwin":
 
 # pylint: disable=wrong-import-position
 from qiskit_aer.aerprovider import AerProvider
-from qiskit_aer.jobs import AerJob, AerJobSet
+from qiskit_aer.jobs import AerJob
 from qiskit_aer.aererror import AerError
 from qiskit_aer.backends import *
 from qiskit_aer import library
-from qiskit_aer import pulse
 from qiskit_aer import quantum_info
 from qiskit_aer import noise
 from qiskit_aer import utils
 from qiskit_aer.version import __version__
-
-if sys.version_info < (3, 8):
-    warnings.warn(
-        "Using Qiskit Aer with Python 3.7 is deprecated as of the 0.12.0 release. "
-        "Support for running Qiskit Aer with Python 3.7 will be removed in a future "
-        "release",
-        DeprecationWarning,
-    )
-
 
 # Global instance to be used as the entry point for convenience.
 Aer = AerProvider()  # pylint: disable=invalid-name

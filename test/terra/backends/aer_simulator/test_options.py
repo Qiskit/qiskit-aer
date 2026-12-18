@@ -10,18 +10,23 @@
 # copyright notice, and modified files need to carry a notice indicating
 # that they have been altered from the originals.
 """
-AerSimualtor options tests
+AerSimulator options tests
 """
 
 from ddt import ddt, data
-from qiskit import QuantumCircuit, transpile
 from qiskit_aer.noise import NoiseModel
 from test.terra.backends.simulator_test_case import SimulatorTestCase, supported_methods
+
+import qiskit
+from qiskit import QuantumCircuit, transpile
 from qiskit.quantum_info.random import random_unitary
 from qiskit.quantum_info import state_fidelity
-from qiskit.providers.fake_provider import FakeMontreal
+
+from qiskit.providers.fake_provider import GenericBackendV2
 
 from qiskit_aer import AerSimulator
+
+import re
 
 
 @ddt
@@ -46,7 +51,7 @@ class TestOptions(SimulatorTestCase):
         qc.h([0, 1])
         qc.reset(0)
         qc.measure_all()
-        qc = transpile(qc, backend)
+        qc = transpile(qc, backend, optimization_level=0)
 
         counts1 = backend.run(qc).result().get_counts(0)
         counts2 = backend.run(qc).result().get_counts(0)
@@ -71,7 +76,7 @@ class TestOptions(SimulatorTestCase):
         qc.h([0, 1])
         qc.reset(0)
         qc.measure_all()
-        qc = transpile(qc, backend)
+        qc = transpile(qc, backend, optimization_level=0)
         seed = 1234
         counts1 = backend.run(qc, seed_simulator=seed).result().get_counts(0)
         counts2 = backend.run(qc, seed_simulator=seed).result().get_counts(0)
@@ -254,6 +259,55 @@ class TestOptions(SimulatorTestCase):
         # result, because that could mean there was actually no approximation
         self.assertLessEqual(state_fidelity(sv_left, sv_approx), 0.999)
 
+    @supported_methods(
+        ["matrix_product_state"],
+        [0.0, 0.4, 0.9],
+        [(2, 4, 2), (2, 3, 2), (1, 1, 1)],
+        product=False,
+    )
+    def test_mps_truncation_threshold_option(self, method, device, threshold, expected_bd):
+        """Test MPS truncation threshold reduces bond dimensions as expected."""
+        qc = QuantumCircuit(4)
+        qc.h(1)
+        qc.cx(1, 2)
+        qc.swap(0, 1)
+        qc.swap(2, 3)
+        qc.h(1)
+        qc.cx(1, 2)
+        qc.measure_all()
+
+        backend = self.backend(
+            method=method,
+            device=device,
+            matrix_product_state_truncation_threshold=threshold,
+            mps_log_data=True,
+        )
+
+        result = backend.run(qc, shots=1).result()
+        log_data = result.results[0].metadata["MPS_log_data"]
+
+        matches = re.findall(
+            r"cx on qubits 1,2, BD=\[(\d+) (\d+) (\d+)\]",
+            log_data,
+        )
+
+        self.assertTrue(
+            matches,
+            msg=f"No matching CX operation found in MPS log: {log_data}",
+        )
+
+        actual_bd = tuple(int(value) for value in matches[-1])
+
+        self.assertEqual(
+            actual_bd,
+            expected_bd,
+            msg=(
+                f"Unexpected bond dimensions for truncation threshold {threshold}. "
+                f"Expected {expected_bd}, got {actual_bd}. "
+                f"MPS log: {log_data}"
+            ),
+        )
+
     def test_statevector_memory(self):
         """Test required memory is correctly checked in statevector"""
         method = "statevector"
@@ -299,6 +353,42 @@ class TestOptions(SimulatorTestCase):
     def test_num_qubits(self, method):
         """Test number of qubits is correctly checked"""
 
-        num_qubits = FakeMontreal().configuration().num_qubits
-        backend = AerSimulator.from_backend(FakeMontreal(), method=method)
+        num_qubits = 20
+        fake_backend = GenericBackendV2(num_qubits=num_qubits)
+        backend = AerSimulator.from_backend(fake_backend, method=method)
         self.assertGreaterEqual(backend.configuration().num_qubits, num_qubits)
+
+    def test_mps_svd_method(self):
+        """Test env. variabe to change MPS SVD method"""
+        # based on test_mps_options test
+        import os
+
+        shots = 4000
+        method = "matrix_product_state"
+        backend_og = self.backend(method=method)
+        backend_lapack = self.backend(method=method)
+
+        n = 10
+        circuit = QuantumCircuit(n)
+
+        for times in range(2):
+            for i in range(0, n, 2):
+                circuit.unitary(random_unitary(4), [i, i + 1])
+            for i in range(1, n - 1):
+                circuit.cx(0, i)
+        circuit.save_statevector("sv")
+
+        result_og = backend_og.run(circuit, shots=shots).result()
+        original_sv = result_og.data(0)["sv"]
+
+        # run with lapack svd method
+        result_lapack = backend_lapack.run(circuit, shots=shots, mps_lapack=True).result()
+        lapack_sv = result_lapack.data(0)["sv"]
+
+        # result_lapack should have the metadata indicating that it used LAPACK
+        # for the SVD
+        self.assertTrue("matrix_product_state_lapack" in result_lapack._get_experiment().metadata)
+        self.assertTrue(result_lapack._get_experiment().metadata["matrix_product_state_lapack"])
+
+        # should give the same state vector
+        self.assertAlmostEqual(state_fidelity(original_sv, lapack_sv), 1.0)

@@ -65,7 +65,14 @@ public:
                        const Method method = Method::circuit,
                        bool sample_at_runtime = false) const;
 
-  NoiseOps sample_noise_loc(const Operations::Op &op, RngEngine &rng) const;
+  void set_config(const Circuit &circ, const Method method) const;
+  NoiseOps sample_noise_at_runtime(const Operations::Op &op,
+                                   RngEngine &rng) const;
+
+  void sample_noise_at_runtime(const Operations::Op &op,
+                               NoiseModel::NoiseOps &noise_before,
+                               NoiseModel::NoiseOps &noise_after,
+                               RngEngine &rng) const;
 
   // Enable superop sampling method
   // This will cause all QuantumErrors stored in the noise model
@@ -127,7 +134,7 @@ public:
 
   // Return vector of noise qubits for non local error on specified label and
   // qubits If no nonlocal error exists an empty set is returned.
-  std::set<uint_t> nonlocal_noise_qubits(const std::string label,
+  std::set<uint_t> nonlocal_noise_qubits(const std::string &label,
                                          const reg_t &qubits) const;
 
   // Return the opset for the noise model
@@ -142,7 +149,8 @@ private:
 
   NoiseOps sample_noise_op(const Operations::Op &op, RngEngine &rng,
                            const Method method, const reg_t &mapping,
-                           bool sample_at_runtime) const;
+                           bool sample_at_runtime,
+                           bool param_bind = false) const;
 
   // Sample noise for the current operation
   void sample_readout_noise(const Operations::Op &op, NoiseOps &noise_after,
@@ -151,19 +159,18 @@ private:
   void sample_local_quantum_noise(const Operations::Op &op,
                                   NoiseOps &noise_before, NoiseOps &noise_after,
                                   RngEngine &rng, const Method method,
-                                  const reg_t &mapping,
-                                  bool sample_at_runtime) const;
+                                  const reg_t &mapping) const;
 
   void sample_nonlocal_quantum_noise(const Operations::Op &op,
                                      NoiseOps &noise_ops, NoiseOps &noise_after,
                                      RngEngine &rng, const Method method,
-                                     const reg_t &mapping,
-                                     bool sample_at_runtime) const;
+                                     const reg_t &mapping) const;
 
   // Sample noise for the current operation
   NoiseOps sample_noise_helper(const Operations::Op &op, RngEngine &rng,
                                const Method method, const reg_t &mapping,
-                               bool sample_at_runtime) const;
+                               bool sample_at_runtime,
+                               bool param_bind = false) const;
 
   // Add a local quantum error to the noise model for specific qubits
   void add_local_quantum_error(const QuantumError &error,
@@ -175,9 +182,6 @@ private:
                                   const stringset_t &op_labels,
                                   const std::vector<reg_t> &op_qubits,
                                   const std::vector<reg_t> &noise_qubits);
-
-  // create loc noise
-  NoiseOps create_noise_loc(const Operations::Op &op) const;
 
   // Flags which say whether the local or nonlocal error tables are used
   bool local_quantum_errors_ = false;
@@ -245,7 +249,8 @@ private:
   std::unordered_set<Method> enabled_methods_ =
       std::unordered_set<Method>({Method::circuit});
 
-  // saved qubit mapping for runtime loc
+  // saved qubit mapping and method for runtime noise sampling
+  mutable Method circ_method_;
   mutable reg_t circ_mapping_;
 };
 
@@ -281,21 +286,66 @@ Circuit NoiseModel::sample_noise(const Circuit &circ, RngEngine &rng,
   return sample_noise_circuit(circ, rng, method, sample_at_runtime);
 }
 
-NoiseModel::NoiseOps NoiseModel::sample_noise_loc(const Operations::Op &op,
-                                                  RngEngine &rng) const {
-  auto noise_ops =
-      sample_noise_op(op, rng, Method::circuit, circ_mapping_, false);
+void NoiseModel::set_config(const Circuit &circ, const Method method) const {
+  // Qubit mapping
+  reg_t mapping;
+  if (circ.remapped_qubits)
+    mapping = reg_t(circ.qubits().cbegin(), circ.qubits().cend());
+  circ_method_ = method;
+  circ_mapping_ = mapping;
+}
+
+NoiseModel::NoiseOps
+NoiseModel::sample_noise_at_runtime(const Operations::Op &op,
+                                    RngEngine &rng) const {
+  // Return operator set
+  NoiseOps noise_before;
+  NoiseOps noise_after;
+
+  sample_noise_at_runtime(op, noise_before, noise_after, rng);
+
+  // Combine errors
+  auto &noise_ops = noise_before;
+  noise_ops.reserve(noise_before.size() + noise_after.size() + 1);
+  Operations::Op op_sampled = op;
+  op_sampled.sample_noise = false;
+  noise_ops.push_back(op_sampled);
+  noise_ops.insert(noise_ops.end(),
+                   std::make_move_iterator(noise_after.begin()),
+                   std::make_move_iterator(noise_after.end()));
+
+  return noise_ops;
+}
+
+void NoiseModel::sample_noise_at_runtime(const Operations::Op &op,
+                                         NoiseModel::NoiseOps &noise_before,
+                                         NoiseModel::NoiseOps &noise_after,
+                                         RngEngine &rng) const {
+  // Apply local errors first
+  sample_local_quantum_noise(op, noise_before, noise_after, rng, circ_method_,
+                             circ_mapping_);
+  // Apply nonlocal errors second
+  sample_nonlocal_quantum_noise(op, noise_before, noise_after, rng,
+                                circ_method_, circ_mapping_);
+  // Apply readout error to measure ops
+  if (op.type == Operations::OpType::measure) {
+    sample_readout_noise(op, noise_after, rng, circ_mapping_);
+  }
 
   // If original op is conditional, make all the noise operations also
   // conditional
   if (op.conditional) {
-    for (auto &noise_op : noise_ops) {
+    for (auto &noise_op : noise_before) {
       noise_op.conditional = op.conditional;
       noise_op.conditional_reg = op.conditional_reg;
-      noise_op.bfunc = op.bfunc;
+      noise_op.binary_op = op.binary_op;
+    }
+    for (auto &noise_op : noise_after) {
+      noise_op.conditional = op.conditional;
+      noise_op.conditional_reg = op.conditional_reg;
+      noise_op.binary_op = op.binary_op;
     }
   }
-  return noise_ops;
 }
 
 Circuit NoiseModel::sample_noise_circuit(const Circuit &circ, RngEngine &rng,
@@ -307,6 +357,8 @@ Circuit NoiseModel::sample_noise_circuit(const Circuit &circ, RngEngine &rng,
   noisy_circ.seed = circ.seed;
   noisy_circ.shots = circ.shots;
   noisy_circ.header = circ.header;
+  noisy_circ.num_bind_params = circ.num_bind_params;
+  noisy_circ.seed_for_params = circ.seed_for_params;
 
   // Reserve double length of ops just to be safe
   noisy_circ.ops.reserve(2 * circ.ops.size());
@@ -342,7 +394,8 @@ Circuit NoiseModel::sample_noise_circuit(const Circuit &circ, RngEngine &rng,
     default:
       if (noise_active) {
         NoiseOps noisy_op =
-            sample_noise_op(op, rng, method, mapping, sample_at_runtime);
+            sample_noise_op(op, rng, method, mapping, sample_at_runtime,
+                            (circ.num_bind_params > 0));
         noisy_circ.ops.insert(noisy_circ.ops.end(), noisy_op.begin(),
                               noisy_op.end());
       }
@@ -353,18 +406,18 @@ Circuit NoiseModel::sample_noise_circuit(const Circuit &circ, RngEngine &rng,
   noisy_circ.set_params();
   if (sample_at_runtime) {
     noisy_circ.can_sample = false;
+    circ_method_ = method;
     circ_mapping_ = mapping;
   }
   return noisy_circ;
 }
 
-NoiseModel::NoiseOps NoiseModel::sample_noise_op(const Operations::Op &op,
-                                                 RngEngine &rng,
-                                                 const Method method,
-                                                 const reg_t &mapping,
-                                                 bool sample_at_runtime) const {
-  auto noise_ops =
-      sample_noise_helper(op, rng, method, mapping, sample_at_runtime);
+NoiseModel::NoiseOps
+NoiseModel::sample_noise_op(const Operations::Op &op, RngEngine &rng,
+                            const Method method, const reg_t &mapping,
+                            bool sample_at_runtime, bool param_bind) const {
+  auto noise_ops = sample_noise_helper(op, rng, method, mapping,
+                                       sample_at_runtime, param_bind);
 
   // If original op is conditional, make all the noise operations also
   // conditional
@@ -372,7 +425,7 @@ NoiseModel::NoiseOps NoiseModel::sample_noise_op(const Operations::Op &op,
     for (auto &noise_op : noise_ops) {
       noise_op.conditional = op.conditional;
       noise_op.conditional_reg = op.conditional_reg;
-      noise_op.bfunc = op.bfunc;
+      noise_op.binary_op = op.binary_op;
     }
   }
   return noise_ops;
@@ -384,11 +437,11 @@ void NoiseModel::enable_superop_method(int num_threads) {
     exs.resize(std::max(num_threads, 1));
 #pragma omp parallel for if (num_threads > 1 && quantum_errors_.size() > 10)   \
     num_threads(num_threads)
-    for (int i = 0; i < quantum_errors_.size(); i++) {
+    for (int i = 0; i < (int_t)quantum_errors_.size(); i++) {
       try {
         quantum_errors_[i].compute_superoperator();
       } catch (...) {
-        exs[omp_get_num_threads()] = std::current_exception();
+        exs[omp_get_thread_num()] = std::current_exception();
       }
     }
     for (const auto &ex : exs)
@@ -404,11 +457,11 @@ void NoiseModel::enable_kraus_method(int num_threads) {
     exs.resize(std::max(num_threads, 1));
 #pragma omp parallel for if (num_threads > 1 && quantum_errors_.size() > 10)   \
     num_threads(num_threads)
-    for (int i = 0; i < quantum_errors_.size(); i++) {
+    for (int i = 0; i < (int_t)quantum_errors_.size(); i++) {
       try {
         quantum_errors_[i].compute_kraus();
       } catch (...) {
-        exs[omp_get_num_threads()] = std::current_exception();
+        exs[omp_get_thread_num()] = std::current_exception();
       }
     }
     for (const auto &ex : exs)
@@ -510,33 +563,39 @@ void NoiseModel::add_nonlocal_quantum_error(
 NoiseModel::NoiseOps
 NoiseModel::sample_noise_helper(const Operations::Op &op, RngEngine &rng,
                                 const Method method, const reg_t &mapping,
-                                bool sample_at_runtime) const {
+                                bool sample_at_runtime, bool param_bind) const {
   // Return operator set
   NoiseOps noise_before;
   NoiseOps noise_after;
   // Apply local errors first
   sample_local_quantum_noise(op, noise_before, noise_after, rng, method,
-                             mapping, sample_at_runtime);
+                             mapping);
   // Apply nonlocal errors second
   sample_nonlocal_quantum_noise(op, noise_before, noise_after, rng, method,
-                                mapping, sample_at_runtime);
+                                mapping);
   // Apply readout error to measure ops
   if (op.type == Operations::OpType::measure) {
     sample_readout_noise(op, noise_after, rng, mapping);
   }
 
+  if (sample_at_runtime &&
+      (noise_before.size() > 0 || noise_after.size() > 0)) {
+    NoiseOps ret(1);
+    ret[0] = op;
+    ret[0].sample_noise = true;
+    return ret;
+  }
+
   // Combine errors
   auto &noise_ops = noise_before;
   noise_ops.reserve(noise_before.size() + noise_after.size() + 1);
-  if (op.type != Operations::OpType::qerror_loc) {
-    noise_ops.push_back(op);
-  }
+  noise_ops.push_back(op);
   noise_ops.insert(noise_ops.end(),
                    std::make_move_iterator(noise_after.begin()),
                    std::make_move_iterator(noise_after.end()));
 
   if (op.type != Operations::OpType::measure && noise_ops.size() == 2 &&
-      noise_ops[0].qubits == noise_ops[1].qubits) {
+      noise_ops[0].qubits == noise_ops[1].qubits && !param_bind) {
     // Try and fuse operations
     // If either are superoperators combine superoperators
     // else if either are unitaries combine unitaries
@@ -653,8 +712,7 @@ void NoiseModel::sample_local_quantum_noise(const Operations::Op &op,
                                             NoiseOps &noise_before,
                                             NoiseOps &noise_after,
                                             RngEngine &rng, const Method method,
-                                            const reg_t &mapping,
-                                            bool sample_at_runtime) const {
+                                            const reg_t &mapping) const {
   // If no errors are defined pass
   if (local_quantum_errors_ == false)
     return;
@@ -712,11 +770,7 @@ void NoiseModel::sample_local_quantum_noise(const Operations::Op &op,
                                     : iter_default->second;
         for (auto &pos : error_positions) {
           NoiseOps noise_ops;
-          if (sample_at_runtime)
-            noise_ops = create_noise_loc(op);
-          else
-            noise_ops =
-                quantum_errors_[pos].sample_noise(op_qubits, rng, method);
+          noise_ops = quantum_errors_[pos].sample_noise(op_qubits, rng, method);
           // Duplicate same sampled error operations
           if (quantum_errors_[pos].errors_after())
             noise_after.insert(noise_after.end(), noise_ops.begin(),
@@ -732,8 +786,7 @@ void NoiseModel::sample_local_quantum_noise(const Operations::Op &op,
 
 void NoiseModel::sample_nonlocal_quantum_noise(
     const Operations::Op &op, NoiseOps &noise_before, NoiseOps &noise_after,
-    RngEngine &rng, const Method method, const reg_t &mapping,
-    bool sample_at_runtime) const {
+    RngEngine &rng, const Method method, const reg_t &mapping) const {
   // If no errors are defined pass
   if (nonlocal_quantum_errors_ == false)
     return;
@@ -781,12 +834,8 @@ void NoiseModel::sample_nonlocal_quantum_noise(
           auto &error_positions = target_pair.second;
           for (auto &pos : error_positions) {
             NoiseOps ops;
-            if (sample_at_runtime)
-              ops = create_noise_loc(op);
-            else {
-              ops = quantum_errors_[pos].sample_noise(string2reg(target_qubits),
-                                                      rng, method);
-            }
+            ops = quantum_errors_[pos].sample_noise(string2reg(target_qubits),
+                                                    rng, method);
             if (quantum_errors_[pos].errors_after())
               noise_after.insert(noise_after.end(), ops.begin(), ops.end());
             else
@@ -796,14 +845,6 @@ void NoiseModel::sample_nonlocal_quantum_noise(
       }
     }
   }
-}
-
-NoiseModel::NoiseOps
-NoiseModel::create_noise_loc(const Operations::Op &op) const {
-  NoiseOps ops(1);
-  ops[0] = op;
-  ops[0].type = Operations::OpType::qerror_loc;
-  return ops;
 }
 
 cmatrix_t NoiseModel::op2superop(const Operations::Op &op) const {
@@ -849,6 +890,8 @@ cmatrix_t NoiseModel::op2superop(const Operations::Op &op) const {
       case ParamGate::cu:
         return Linalg::SMatrix::cu(op.params[0], op.params[1], op.params[2],
                                    op.params[3]);
+      default:
+        break;
       }
     } else {
       // Check if we can convert this gate to a standard superoperator matrix
@@ -895,6 +938,8 @@ cmatrix_t NoiseModel::op2unitary(const Operations::Op &op) const {
         return Linalg::Matrix::rzx(op.params[0]);
       case ParamGate::cp:
         return Linalg::Matrix::cphase(op.params[0]);
+      default:
+        break;
       }
     } else {
       // Check if we can convert this gate to a standard superoperator matrix
@@ -918,7 +963,7 @@ std::string NoiseModel::reg2string(const reg_t &reg) const {
 reg_t NoiseModel::string2reg(std::string s) const {
   reg_t result;
   size_t pos = 0;
-  while ((pos = s.find(",")) != std::string::npos) {
+  while ((pos = s.find(',')) != std::string::npos) {
     result.push_back(std::stoi(s.substr(0, pos)));
     s.erase(0, pos + 1);
   }
@@ -929,7 +974,7 @@ reg_t NoiseModel::string2reg(std::string s) const {
 // Qubit Remapping
 //=========================================================================
 
-std::set<uint_t> NoiseModel::nonlocal_noise_qubits(const std::string label,
+std::set<uint_t> NoiseModel::nonlocal_noise_qubits(const std::string &label,
                                                    const reg_t &qubits) const {
   std::set<uint_t> all_noise_qubits;
   // Check if label has noise
@@ -1014,9 +1059,11 @@ void NoiseModel::load_from_json(const json_t &js) {
       throw std::invalid_argument(
           "Invalid noise_params JSON: \"error\" field is not a list");
     }
+    std::unordered_set<std::string> qerror_types = {"qerror", "plerror"};
     for (const auto &gate_js : JSON::get_value("errors", js)) {
       std::string type;
       JSON::get_value(type, "type", gate_js);
+      bool is_qerror = (qerror_types.find(type) != qerror_types.end());
       stringset_t
           ops; // want set so ops are unique, and we can pull out measure
       JSON::get_value(ops, "operations", gate_js);
@@ -1029,7 +1076,7 @@ void NoiseModel::load_from_json(const json_t &js) {
       // before the measure operation, rather than after like the other gates
       if (ops.find("measure") != ops.end() && type != "roerror") {
         ops.erase("measure"); // remove measure from set of ops
-        if (type != "qerror")
+        if (!is_qerror)
           throw std::invalid_argument("NoiseModel: Invalid noise type (" +
                                       type + ")");
         QuantumError error;
@@ -1038,7 +1085,7 @@ void NoiseModel::load_from_json(const json_t &js) {
         add_quantum_error(error, {"measure"}, gate_qubits, noise_qubits);
       }
       // Load the remaining ops as errors that come after op
-      if (type == "qerror") {
+      if (is_qerror) {
         QuantumError error;
         error.load_from_json(gate_js);
         add_quantum_error(error, ops, gate_qubits, noise_qubits);

@@ -38,7 +38,6 @@ DISABLE_WARNING_POP
 
 #include "framework/creg.hpp"
 #include "framework/linalg/vector.hpp"
-#include "framework/qobj.hpp"
 #include "framework/results/experiment_result.hpp"
 #include "framework/results/result.hpp"
 #include "framework/rng.hpp"
@@ -310,6 +309,12 @@ public:
   // If N=3 this implements an optimized CCRZ gate
   virtual void apply_mcrz(const reg_t &qubits, const double theta);
 
+  // Apply a general N-qubit multi-controlled SX-gate
+  // If N=1 this implements an optimized SX gate
+  // If N=2 this implements an optimized CSX gate
+  // If N=3 this implements an optimized CCSX gate
+  virtual void apply_mcsx(const reg_t &qubits);
+
   //-----------------------------------------------------------------------
   // Apply Non-Unitary Gates
   //-----------------------------------------------------------------------
@@ -366,7 +371,7 @@ public:
   // Operation management
   //-----------------------------------------------------------------------
   // Buffer Operations::Op
-  virtual void buffer_op(const Operations::Op &&op);
+  virtual void buffer_op(Operations::Op &&op);
 
   // Flush buffered Operations::Op
   virtual void flush_ops();
@@ -379,7 +384,7 @@ public:
 
 private:
   void initialize_state_controller();
-  void initialize_qreg_state(std::shared_ptr<QuantumState::Base> state);
+  void initialize_qreg_state(const std::shared_ptr<QuantumState::Base> &state);
   void assert_initialized() const;
   void assert_not_initialized() const;
   bool is_gpu(bool raise_error) const;
@@ -439,7 +444,7 @@ private:
 };
 
 bool AerState::is_gpu(bool raise_error) const {
-#ifndef AER_THRUST_CUDA
+#ifndef AER_THRUST_GPU
   if (raise_error)
     throw std::runtime_error(
         "Simulation device \"GPU\" is not supported on this system");
@@ -624,7 +629,7 @@ void AerState::set_seed(int_t seed) {
 reg_t AerState::allocate_qubits(uint_t num_qubits) {
   assert_not_initialized();
   reg_t ret;
-  for (auto i = 0; i < num_qubits; ++i)
+  for (uint_t i = 0; i < num_qubits; ++i)
     ret.push_back(num_of_qubits_++);
   return ret;
 };
@@ -652,7 +657,7 @@ void AerState::initialize_state_controller() {
 };
 
 void AerState::initialize_qreg_state(
-    std::shared_ptr<QuantumState::Base> state) {
+    const std::shared_ptr<QuantumState::Base> &state) {
   if (!state) {
     if (method_ == Method::statevector) {
       if (device_ == Device::CPU)
@@ -804,13 +809,13 @@ reg_t AerState::initialize_statevector(uint_t num_of_qubits, complex_t *data,
   auto qv = QV::QubitVector<double>();
   qv.move_from_vector(std::move(vec));
 
-  state->initialize_qreg(num_of_qubits_, std::move(qv));
+  state->initialize_statevector(num_of_qubits_, std::move(qv));
   state->initialize_creg(num_of_qubits_, num_of_qubits_);
   initialized_ = true;
 
   reg_t ret;
   ret.reserve(num_of_qubits);
-  for (auto i = 0; i < num_of_qubits; ++i)
+  for (uint_t i = 0; i < num_of_qubits; ++i)
     ret.push_back(i);
   return ret;
 };
@@ -855,7 +860,7 @@ reg_t AerState::initialize_density_matrix(uint_t num_of_qubits, complex_t *data,
 
   reg_t ret;
   ret.reserve(num_of_qubits);
-  for (auto i = 0; i < num_of_qubits; ++i)
+  for (uint_t i = 0; i < num_of_qubits; ++i)
     ret.push_back(i);
   return ret;
 };
@@ -886,7 +891,7 @@ AER::Vector<complex_t> AerState::move_to_vector() {
     throw std::runtime_error("move_to_vector() supports only statevector or "
                              "matrix_product_state or density_matrix methods");
   }
-  for (auto i = 0; i < num_of_qubits_; ++i)
+  for (uint_t i = 0; i < num_of_qubits_; ++i)
     op.qubits.push_back(i);
   op.string_params.push_back("s");
   op.save_type = Operations::DataSubType::single;
@@ -901,7 +906,7 @@ AER::Vector<complex_t> AerState::move_to_vector() {
             .value()["s"]
             .value());
     clear();
-    return std::move(vec);
+    return vec;
   } else if (method_ == Method::density_matrix) {
     auto mat =
         std::move(static_cast<DataMap<AverageData, matrix<complex_t>, 1>>(
@@ -911,7 +916,7 @@ AER::Vector<complex_t> AerState::move_to_vector() {
     auto vec = Vector<complex_t>::move_from_buffer(
         mat.GetColumns() * mat.GetRows(), mat.move_to_buffer());
     clear();
-    return std::move(vec);
+    return vec;
   } else {
     throw std::runtime_error("move_to_vector() supports only statevector or "
                              "matrix_product_state or density_matrix methods");
@@ -935,7 +940,7 @@ matrix<complex_t> AerState::move_to_matrix() {
     throw std::runtime_error("move_to_matrix() supports only statevector or "
                              "matrix_product_state or density_matrix methods");
   }
-  for (auto i = 0; i < num_of_qubits_; ++i)
+  for (uint_t i = 0; i < num_of_qubits_; ++i)
     op.qubits.push_back(i);
   op.string_params.push_back("s");
   op.save_type = Operations::DataSubType::single;
@@ -960,7 +965,7 @@ matrix<complex_t> AerState::move_to_matrix() {
                 .value())["s"]
             .value());
     clear();
-    return std::move(mat);
+    return mat;
   } else {
     throw std::runtime_error("move_to_matrix() supports only statevector or "
                              "matrix_product_state or density_matrix methods");
@@ -1292,6 +1297,17 @@ void AerState::apply_mcrz(const reg_t &qubits, const double theta) {
   buffer_op(std::move(op));
 }
 
+void AerState::apply_mcsx(const reg_t &qubits) {
+  assert_initialized();
+
+  Operations::Op op;
+  op.type = Operations::OpType::gate;
+  op.qubits = qubits;
+  op.name = "mcsx";
+
+  buffer_op(std::move(op));
+}
+
 //-----------------------------------------------------------------------
 // Apply Non-Unitary Gates
 //-----------------------------------------------------------------------
@@ -1313,8 +1329,9 @@ uint_t AerState::apply_measure(const reg_t &qubits) {
 
   uint_t bitstring = 0;
   uint_t bit = 1;
+  uint_t mem_size = state_->creg().memory_size();
   for (const auto &qubit : qubits) {
-    if (state_->creg().creg_memory()[qubit] == '1')
+    if (state_->creg().creg_memory()[mem_size - qubit - 1] == '1')
       bitstring |= bit;
     bit <<= 1;
   }
@@ -1363,6 +1380,9 @@ double AerState::probability(const uint_t outcome) {
   op.string_params.push_back("s");
   op.int_params.push_back(outcome);
   op.save_type = Operations::DataSubType::list;
+
+  for (uint_t i = 0; i < num_of_qubits_; ++i)
+    op.qubits.push_back(i);
 
   last_result_ = ExperimentResult();
   state_->apply_op(op, last_result_, rng_);
@@ -1440,10 +1460,10 @@ std::vector<std::string> AerState::sample_memory(const reg_t &qubits,
 
   std::vector<std::string> ret;
   ret.reserve(shots);
-  std::vector<reg_t> samples = state_->sample_measure(qubits, shots, rng_);
+  std::vector<SampleVector> samples =
+      state_->sample_measure(qubits, shots, rng_);
   for (auto &sample : samples) {
-    ret.push_back(
-        Utils::int2string(Utils::reg2int(sample, 2), 2, qubits.size()));
+    ret.push_back(sample.to_string());
   }
   return ret;
 }
@@ -1454,16 +1474,11 @@ std::unordered_map<uint_t, uint_t> AerState::sample_counts(const reg_t &qubits,
 
   flush_ops();
 
-  std::vector<reg_t> samples = state_->sample_measure(qubits, shots, rng_);
+  std::vector<SampleVector> samples =
+      state_->sample_measure(qubits, shots, rng_);
   std::unordered_map<uint_t, uint_t> ret;
   for (const auto &sample : samples) {
-    uint_t sample_u = 0ULL;
-    uint_t mask = 1ULL;
-    for (const auto b : sample) {
-      if (b)
-        sample_u |= mask;
-      mask <<= 1;
-    }
+    uint_t sample_u = sample(0); // only the first 64bits is used
     if (ret.find(sample_u) == ret.end())
       ret[sample_u] = 1ULL;
     else
@@ -1475,7 +1490,7 @@ std::unordered_map<uint_t, uint_t> AerState::sample_counts(const reg_t &qubits,
 //-----------------------------------------------------------------------
 // Operation management
 //-----------------------------------------------------------------------
-void AerState::buffer_op(const Operations::Op &&op) {
+void AerState::buffer_op(Operations::Op &&op) {
   assert_initialized();
   buffer_.ops.push_back(std::move(op));
 };

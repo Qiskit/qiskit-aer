@@ -44,6 +44,7 @@ enum MPS_swap_direction MPS::mps_swap_direction_ =
 double MPS::json_chop_threshold_ = 1E-8;
 std::stringstream MPS::logging_str_;
 bool MPS::mps_log_data_ = 0;
+bool MPS::mps_lapack_ = false;
 
 //------------------------------------------------------------------------
 // local function declarations
@@ -81,6 +82,7 @@ template <class vec_t>
 void reorder_all_qubits(const vec_t &orig_probvector, const reg_t &qubits,
                         vec_t &new_probvector);
 uint_t reorder_qubits(const reg_t &qubits, uint_t index);
+uint_t reorder_qubits_rev(const reg_t &qubits, uint_t index);
 
 //------------------------------------------------------------------------
 // Function name: permute_all_qubits
@@ -138,7 +140,7 @@ std::vector<uint_t> calc_new_indices(const reg_t &indices);
 
 // The following two functions are helper functions used by
 // initialize_from_statevector
-cmatrix_t reshape_matrix(cmatrix_t input_matrix);
+cmatrix_t reshape_matrix(const cmatrix_t &input_matrix);
 cmatrix_t mul_matrix_by_lambda(const cmatrix_t &mat, const rvector_t &lambda);
 
 std::string sort_paulis_by_qubits(const std::string &paulis,
@@ -193,6 +195,29 @@ uint_t reorder_qubits(const reg_t &qubits, uint_t index) {
     current_pos = num_qubits - 1 - qubits[i];
     current_val = 1ULL << current_pos;
     new_pos = num_qubits - 1 - i;
+    shift = new_pos - current_pos;
+    if (index & current_val) {
+      if (shift > 0) {
+        new_index += current_val << shift;
+      } else if (shift < 0) {
+        new_index += current_val >> -shift;
+      } else {
+        new_index += current_val;
+      }
+    }
+  }
+  return new_index;
+}
+
+uint_t reorder_qubits_rev(const reg_t &qubits, uint_t index) {
+  uint_t new_index = 0;
+
+  int_t current_pos = 0, current_val = 0, new_pos = 0, shift = 0;
+  uint_t num_qubits = qubits.size();
+  for (uint_t i = 0; i < num_qubits; i++) {
+    current_pos = qubits[i];
+    current_val = 1ULL << current_pos;
+    new_pos = i;
     shift = new_pos - current_pos;
     if (index & current_val) {
       if (shift > 0) {
@@ -323,7 +348,7 @@ cmatrix_t mul_matrix_by_lambda(const cmatrix_t &mat, const rvector_t &lambda) {
   return res_mat;
 }
 
-cmatrix_t reshape_matrix(cmatrix_t input_matrix) {
+cmatrix_t reshape_matrix(const cmatrix_t &input_matrix) {
   std::vector<cmatrix_t> res(2);
   AER::Utils::split(input_matrix, res[0], res[1], 1);
   cmatrix_t reshaped_matrix = AER::Utils::concatenate(res[0], res[1], 0);
@@ -662,8 +687,10 @@ void MPS::common_apply_2_qubit_gate(
 
   MPS_Tensor left_gamma, right_gamma;
   rvector_t lambda;
-  double discarded_value =
-      MPS_Tensor::Decompose(temp, left_gamma, lambda, right_gamma);
+  double discarded_value = MPS_Tensor::Decompose(
+      temp, left_gamma, lambda, right_gamma, MPS::mps_lapack_,
+      max_bond_dimension_, truncation_threshold_);
+
   if (discarded_value > json_chop_threshold_)
     MPS::print_to_log("discarded_value=", discarded_value, ", ");
 
@@ -787,13 +814,19 @@ void MPS::apply_multi_qubit_gate(const reg_t &qubits, const cmatrix_t &mat,
   // change qubit order in the matrix - instead of doing swaps on the qubits
   uint_t nqubits = qubits.size();
   uint_t sidelen = 1 << nqubits;
-  cmatrix_t new_mat(sidelen, sidelen);
-  for (uint_t col = 0; col < sidelen; ++col) {
-    for (uint_t row = 0; row < sidelen; ++row) {
-      if (row == col)
-        new_mat(new_vec[row], new_vec[row]) = mat(row, row);
-      else
+  cmatrix_t new_mat(is_diagonal ? 1 : sidelen, sidelen);
+
+  if (is_diagonal) {
+    // Accept either a diagonal vector or a full matrix.
+    for (uint_t col = 0; col < sidelen; ++col) {
+      new_mat(0, new_vec[col]) =
+          mat.GetRows() == 1 ? mat(0, col) : mat(col, col);
+    }
+  } else {
+    for (uint_t col = 0; col < sidelen; ++col) {
+      for (uint_t row = 0; row < sidelen; ++row) {
         new_mat(new_vec[row], new_vec[col]) = mat(row, col);
+      }
     }
   }
 
@@ -1348,7 +1381,7 @@ Vector<complex_t> MPS::get_amplitude_vector(const reg_t &base_values) {
     // Since the qubits may not be ordered, we determine the actual index
     // by the internal order of the qubits, to obtain the actual_base_value
     uint_t actual_base_value =
-        reorder_qubits(qubit_ordering_.order_, base_values[i]);
+        reorder_qubits_rev(qubit_ordering_.order_, base_values[i]);
     base_value = AER::Utils::int2string(actual_base_value);
     amplitude_vector[i] = get_single_amplitude(base_value);
   }
@@ -1635,13 +1668,16 @@ reg_t MPS::sort_measured_values(const reg_t &input_outcome,
 //        probability. We then update 'mat' by contracting it with the suitable
 //        matrix (0 or 1).
 
-reg_t MPS::sample_measure(uint_t shots, RngEngine &rng) const {
+reg_t MPS::sample_measure(RngEngine &rng) const {
   double prob = 1;
   reg_t current_measure(num_qubits_);
   cmatrix_t mat;
   rvector_t rnds(num_qubits_);
-  for (uint_t i = 0; i < num_qubits_; ++i) {
-    rnds[i] = rng.rand(0., 1.);
+#pragma omp critical
+  {
+    for (uint_t i = 0; i < num_qubits_; ++i) {
+      rnds[i] = rng.rand(0., 1.);
+    }
   }
   for (uint_t i = 0; i < num_qubits_; i++) {
     current_measure[i] = sample_measure_single_qubit(i, prob, rnds[i], mat);
@@ -1678,10 +1714,6 @@ uint_t MPS::sample_measure_single_qubit(uint_t qubit, double &prob, double rnd,
   // measurement outcome
   if (qubit == 0) {
     mat = q_reg_[qubit].get_data(measurement);
-    if (qubit != 0) // multiply mat by left lambda
-      for (uint_t col = 0; col < mat.GetColumns(); col++)
-        for (uint_t row = 0; row < mat.GetRows(); row++)
-          mat(row, col) *= lambda_reg_[qubit - 1][row];
   } else {
     mat = mat * q_reg_[qubit].get_data(measurement);
   }
@@ -1786,16 +1818,21 @@ void MPS::initialize_from_matrix(uint_t num_qubits, const cmatrix_t &mat) {
     if (first_iter) {
       remaining_matrix = mat;
     } else {
-      cmatrix_t temp = mul_matrix_by_lambda(V, S);
+      cmatrix_t temp;
+      if (MPS::mps_lapack_) { // When using Lapack, V is V dagger
+        temp = mul_matrix_by_lambda(AER::Utils::dagger(V), S);
+      } else {
+        temp = mul_matrix_by_lambda(V, S);
+      }
       remaining_matrix = AER::Utils::dagger(temp);
     }
     reshaped_matrix = reshape_matrix(remaining_matrix);
     // step 2 - SVD
     S.clear();
     S.resize(std::min(reshaped_matrix.GetRows(), reshaped_matrix.GetColumns()));
-    csvd_wrapper(reshaped_matrix, U, S, V);
-    reduce_zeros(U, S, V, MPS_Tensor::get_max_bond_dimension(),
-                 MPS_Tensor::get_truncation_threshold());
+    csvd_wrapper(reshaped_matrix, U, S, V, MPS::mps_lapack_);
+    reduce_zeros(U, S, V, get_max_bond_dimension(), get_truncation_threshold(),
+                 MPS::mps_lapack_);
 
     // step 3 - update q_reg_ with new gamma and new lambda
     //          increment number of qubits in the MPS structure
@@ -1811,7 +1848,12 @@ void MPS::initialize_from_matrix(uint_t num_qubits, const cmatrix_t &mat) {
     first_iter = false;
   }
   // step 4 - create the rightmost gamma and update q_reg_
-  std::vector<cmatrix_t> right_data = reshape_V_after_SVD(V);
+  std::vector<cmatrix_t> right_data;
+  if (MPS::mps_lapack_) {
+    right_data = reshape_VH_after_SVD(V);
+  } else {
+    right_data = reshape_V_after_SVD(V);
+  }
 
   MPS_Tensor right_gamma(right_data[0], right_data[1]);
   q_reg_.push_back(right_gamma);

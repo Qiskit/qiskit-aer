@@ -12,14 +12,17 @@
 """
 AerSimulator Integration Tests
 """
-from math import sqrt
+
+from copy import deepcopy
 from ddt import ddt
 import numpy as np
-from qiskit import ClassicalRegister, QuantumCircuit, QuantumRegister, assemble
-from qiskit.circuit import CircuitInstruction
-from test.terra.reference import ref_algorithms
+from qiskit import ClassicalRegister, QuantumCircuit, QuantumRegister
+from qiskit.circuit.gate import Gate
+from qiskit.circuit.library.standard_gates import HGate, XGate, ZGate
+from qiskit.quantum_info import Statevector
 
 from test.terra.backends.simulator_test_case import SimulatorTestCase, supported_methods
+from qiskit_aer.backends import StatevectorSimulator
 
 
 @ddt
@@ -173,28 +176,23 @@ class TestVariousCircuit(SimulatorTestCase):
         self.assertTrue(hasattr(result.results[1].data, "counts"))
         self.assertFalse(hasattr(result.results[0].data, "counts"))
 
-    def test_run_qobj(self):
-        """Test qobj run"""
+    def test_metadata_protected(self):
+        """Test metadata is consitently viewed from users"""
 
-        qubits = QuantumRegister(3)
-        clbits = ClassicalRegister(3)
+        qc = QuantumCircuit(2)
+        qc.metadata = {"foo": "bar", "object": object}
 
-        circuit = QuantumCircuit(qubits, clbits)
-        circuit.h(qubits[0])
-        circuit.cx(qubits[0], qubits[1])
-        circuit.cx(qubits[0], qubits[2])
-
-        for q, c in zip(qubits, clbits):
-            circuit.measure(q, c)
+        circuits = [qc.copy() for _ in range(5)]
 
         backend = self.backend()
+        job = backend.run(circuits)
 
-        shots = 1000
-        with self.assertWarns(DeprecationWarning):
-            result = backend.run(assemble(circuit), shots=shots).result()
+        for circuit in circuits:
+            self.assertTrue("foo" in circuit.metadata)
+            self.assertEqual(circuit.metadata["foo"], "bar")
+            self.assertEqual(circuit.metadata["object"], object)
 
-        self.assertSuccess(result)
-        self.compare_counts(result, [circuit], [{"0x0": 500, "0x7": 500}], delta=0.05 * shots)
+        deepcopy(job.result())
 
     def test_numpy_integer_shots(self):
         """Test implicit cast of shot option from np.int_ to int."""
@@ -237,3 +235,52 @@ class TestVariousCircuit(SimulatorTestCase):
             shots = int(shots)
             self.assertSuccess(result)
             self.assertEqual(sum([result.get_counts()[key] for key in result.get_counts()]), shots)
+
+    def test_invalid_parameters(self):
+        """Test gates with invalid parameter length."""
+
+        backend = self.backend()
+
+        class Custom(Gate):
+            def __init__(self, label=None):
+                super().__init__("p", 1, [], label=label)
+
+            def _define(self):
+                q = QuantumRegister(1, "q")
+                qc = QuantumCircuit(q, name=self.name)
+                qc._append(HGate(), [q[0]], [])
+                self.definition = qc
+
+        qc = QuantumCircuit(1)
+        qc.append(Custom(), [0])
+        qc.measure_all()
+
+        try:
+            backend.run(qc).result()
+            self.fail("do not reach here")
+        except Exception as e:
+            self.assertTrue('"params" is incorrect length' in repr(e))
+
+    def test_controlled_gates(self):
+        """Test gates with control qubits"""
+        backend = StatevectorSimulator()
+        num_qubits = 4
+        circuit = QuantumCircuit(num_qubits)
+        cccx = XGate().control(num_ctrl_qubits=3, label=None, ctrl_state="100")
+        circuit.x(2)
+        circuit.compose(cccx, range(num_qubits), inplace=True)
+        job = backend.run(circuit)
+        state = job.result().get_statevector()
+        ref_state = Statevector(circuit)
+        self.assertEqual(state, ref_state)
+
+        num_qubits = 3
+        circuit = QuantumCircuit(num_qubits)
+        cccz = ZGate().control(num_ctrl_qubits=2, label=None, ctrl_state="10")
+        circuit.x(1)
+        circuit.x(2)
+        circuit.compose(cccz, range(num_qubits), inplace=True)
+        job = backend.run(circuit)
+        state = job.result().get_statevector()
+        ref_state = Statevector(circuit)
+        self.assertEqual(state, ref_state)

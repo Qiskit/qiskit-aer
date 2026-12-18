@@ -93,7 +93,7 @@ public:
   //-----------------------------------------------------------------------
 
   // Return the string name of the QubitVector class
-#ifdef AER_THRUST_CUDA
+#ifdef AER_THRUST_GPU
   static std::string name() { return "statevector_gpu"; }
 #else
   static std::string name() { return "statevector_thrust"; }
@@ -142,9 +142,11 @@ public:
                             const cvector_t<double> &state);
 
   // chunk setup
-  bool chunk_setup(int chunk_bits, int num_qubits, uint_t chunk_index,
-                   uint_t num_local_chunks);
-  bool chunk_setup(QubitVectorThrust<data_t> &base, const uint_t chunk_index);
+  uint_t chunk_setup(int chunk_bits, int num_qubits, uint_t chunk_index,
+                     uint_t num_local_chunks);
+  uint_t chunk_setup(const QubitVectorThrust<data_t> &base,
+                     const uint_t chunk_index);
+  uint_t chunk_index(void) { return chunk_index_; }
 
   // cache control for chunks on host
   bool fetch_chunk(void) const;
@@ -162,6 +164,7 @@ public:
   void release_recv_buffer(void) const;
 
   void set_max_matrix_bits(int_t bits);
+  void set_max_sampling_shots(int_t shots);
 
   void synchronize(void) { chunk_.synchronize(); }
 
@@ -184,6 +187,9 @@ public:
 
   // Initializes the current vector so that all qubits are in the |0> state.
   void initialize();
+
+  // initialize from existing state (copy)
+  void initialize(const QubitVectorThrust<data_t> &obj) { copy_qv(obj); }
 
   // Initializes the vector to a custom initial state.
   // If the length of the data vector does not match the number of qubits
@@ -233,7 +239,8 @@ public:
 
   // Apply a N-qubit diagonal matrix to the state vector.
   // The matrix is input as vector of the matrix diagonal.
-  void apply_diagonal_matrix(const reg_t &qubits, const cvector_t<double> &mat);
+  virtual void apply_diagonal_matrix(const reg_t &qubits,
+                                     const cvector_t<double> &mat);
 
   // Swap pairs of indicies in the underlying vector
   void
@@ -320,8 +327,8 @@ public:
   // for batched optimization
   //-----------------------------------------------------------------------
   virtual bool batched_optimization_supported(void) {
-#ifdef AER_THRUST_CUDA
-    if (multi_shots_ && enable_batch_)
+#ifdef AER_THRUST_GPU
+    if (enable_batch_)
       return true;
     else
       return false;
@@ -367,6 +374,15 @@ public:
                                    const std::vector<cmatrix_t> &kmats,
                                    std::vector<RngEngine> &rng);
 
+  // apply matrices to each chunk in a batch
+  void apply_batched_matrix(const reg_t &qubits, const cvector_t<double> &mat,
+                            const uint_t num_matrices,
+                            const uint_t num_shots_per_matrix);
+  void apply_batched_diagonal_matrix(const reg_t &qubits,
+                                     const cvector_t<double> &mat,
+                                     const uint_t num_matrices,
+                                     const uint_t num_shots_per_matrix);
+
   //-----------------------------------------------------------------------
   // Norms
   //-----------------------------------------------------------------------
@@ -379,27 +395,11 @@ public:
   // expectation value of A^\dagger A, and could probably be removed because
   // of this
 
-  // Return the norm for of the vector obtained after apply the 1-qubit
-  // matrix mat to the vector.
-  // The matrix is input as vector of the column-major vectorized 1-qubit
-  // matrix.
-  double norm(const uint_t qubit, const cvector_t<double> &mat) const;
-
   // Return the norm for of the vector obtained after apply the N-qubit
   // matrix mat to the vector.
   // The matrix is input as vector of the column-major vectorized N-qubit
   // matrix.
   double norm(const reg_t &qubits, const cvector_t<double> &mat) const;
-
-  // Return the norm for of the vector obtained after apply the 1-qubit
-  // diagonal matrix mat to the vector.
-  // The matrix is input as vector of the matrix diagonal.
-  double norm_diagonal(const uint_t qubit, const cvector_t<double> &mat) const;
-
-  // Return the norm for of the vector obtained after apply the N-qubit
-  // diagonal matrix mat to the vector.
-  // The matrix is input as vector of the matrix diagonal.
-  double norm_diagonal(const reg_t &qubits, const cvector_t<double> &mat) const;
 
   //-----------------------------------------------------------------------
   // Expectation Value
@@ -419,6 +419,10 @@ public:
                       const uint_t z_count, const uint_t z_count_pair,
                       const complex_t initial_phase = 1.0) const;
 
+  void batched_expval_pauli(std::vector<double> &val, const reg_t &qubits,
+                            const std::string &pauli, bool variance,
+                            std::complex<double> param, bool last,
+                            const complex_t initial_phase = 1.0) const;
   //-----------------------------------------------------------------------
   // JSON configuration settings
   //-----------------------------------------------------------------------
@@ -452,6 +456,9 @@ public:
   // cuStateVec
   void cuStateVec_enable(bool flg) { cuStateVec_enable_ = flg; }
 
+  bool support_global_indexing(void) { return (!cuStateVec_enable_); }
+
+  void set_target_gpus(reg_t &t) { target_gpus_ = t; }
   //-----------------------------------------------------------------------
   // Optimization configuration settings
   //-----------------------------------------------------------------------
@@ -479,9 +486,9 @@ protected:
 
   uint_t chunk_index_;
   bool multi_chunk_distribution_;
-  bool multi_shots_;
   mutable bool enable_batch_;
   bool cuStateVec_enable_ = false;
+  reg_t target_gpus_;
 
   bool register_blocking_;
 
@@ -489,6 +496,7 @@ protected:
   uint_t num_cmem_bits_ = 0;
 
   int_t max_matrix_bits_ = 0;
+  int_t max_sampling_shots_ = 0;
 
   //-----------------------------------------------------------------------
   // Config settings
@@ -531,7 +539,10 @@ protected:
                            bool async = false) const;
 
   // get number of chunk to be applied
-  uint_t get_chunk_count(void);
+  uint_t get_chunk_count(void) const;
+
+  // copy from other qv
+  void copy_qv(const QubitVectorThrust<data_t> &obj);
 
 #ifdef AER_DEBUG
   // for debugging
@@ -624,10 +635,10 @@ void QubitVectorThrust<data_t>::check_vector(const cvector_t<data_t> &vec,
 template <typename data_t>
 void QubitVectorThrust<data_t>::check_dimension(
     const QubitVectorThrust &qv) const {
-  if (data_size_ != qv.size_) {
+  if (data_size_ != qv.data_size_) {
     std::string error = "QubitVectorThrust: vectors are different shape " +
                         std::to_string(data_size_) +
-                        " != " + std::to_string(qv.num_states_);
+                        " != " + std::to_string(qv.data_size_);
     throw std::runtime_error(error);
   }
 }
@@ -649,7 +660,6 @@ QubitVectorThrust<data_t>::QubitVectorThrust(size_t num_qubits)
     : num_qubits_(0) {
   chunk_index_ = 0;
   multi_chunk_distribution_ = false;
-  multi_shots_ = false;
   enable_batch_ = false;
 
   max_matrix_bits_ = 0;
@@ -679,6 +689,23 @@ QubitVectorThrust<data_t>::~QubitVectorThrust() {
   checkpoint_.clear();
 }
 
+template <typename data_t>
+void QubitVectorThrust<data_t>::copy_qv(const QubitVectorThrust<data_t> &obj) {
+  omp_threads_ = obj.omp_threads_;
+  omp_threshold_ = obj.omp_threshold_;
+  sample_measure_index_size_ = obj.sample_measure_index_size_;
+  json_chop_threshold_ = obj.json_chop_threshold_;
+  chunk_index_ = obj.chunk_index_;
+  num_threads_per_group_ = obj.num_threads_per_group_;
+  max_matrix_bits_ = obj.max_matrix_bits_;
+
+  chunk_setup(obj, obj.chunk_index_);
+
+  set_num_qubits(obj.num_qubits());
+
+  chunk_.set_device();
+  chunk_.CopyIn(obj.chunk_);
+}
 //------------------------------------------------------------------------------
 // Element access operators
 //------------------------------------------------------------------------------
@@ -787,28 +814,28 @@ void QubitVectorThrust<data_t>::initialize_component(
   if (qubits.size() == 1) {
     apply_function(Chunk::initialize_component_1qubit_func<data_t>(
         qubits[0], state0[0], state0[1]));
-  } else if (qubits.size() <= chunk_.container()->matrix_bits()) {
+  } else {
     auto qubits_sorted = qubits;
     std::sort(qubits_sorted.begin(), qubits_sorted.end());
 
     auto qubits_param = qubits;
-    int i;
+    uint_t i;
     for (i = 0; i < qubits.size(); i++)
       qubits_param.push_back(qubits_sorted[i]);
 
-    //    chunk_.StoreMatrix(state0);
-    //    chunk_.StoreUintParams(qubits_param);
+    uint_t nbit = chunk_.container()->matrix_bits();
+    if (nbit > qubits.size())
+      nbit = qubits.size();
 
-    apply_function(
-        Chunk::initialize_component_func<data_t>(state0, qubits_sorted), state0,
-        qubits_param);
-  } else {
-    // if initial state is larger that matrix buffer, set one by one.
-    uint_t DIM = 1ull << qubits.size();
-    uint_t i;
-    for (i = 0; i < DIM; i++) {
-      apply_function(
-          Chunk::initialize_large_component_func<data_t>(state0[i], qubits, i));
+    uint_t dim = 1ull << qubits.size();
+    uint_t sub_dim = 1ull << nbit;
+    for (i = 0; i < dim; i += sub_dim) {
+      cvector_t<double> state(sub_dim);
+      for (uint_t j = 0; j < sub_dim; j++)
+        state[j] = state0[dim - sub_dim - i + j];
+      apply_function(Chunk::initialize_component_func<data_t>(
+                         qubits.size(), dim - sub_dim - i, sub_dim),
+                     state, qubits_param);
     }
   }
 }
@@ -830,9 +857,10 @@ void QubitVectorThrust<data_t>::zero() {
 }
 
 template <typename data_t>
-bool QubitVectorThrust<data_t>::chunk_setup(int chunk_bits, int num_qubits,
-                                            uint_t chunk_index,
-                                            uint_t num_local_chunks) {
+uint_t QubitVectorThrust<data_t>::chunk_setup(int chunk_bits, int num_qubits,
+                                              uint_t chunk_index,
+                                              uint_t num_local_chunks) {
+  uint_t num_chunks_allocated = 0;
   // set global chunk ID / shot ID
   chunk_index_ = chunk_index;
 
@@ -844,9 +872,9 @@ bool QubitVectorThrust<data_t>::chunk_setup(int chunk_bits, int num_qubits,
 
     if (chunk_manager_->chunk_bits() == chunk_bits &&
         chunk_manager_->num_qubits() == num_qubits) {
-      bool mapped = chunk_manager_->MapChunk(chunk_, 0);
+      chunk_manager_->MapChunk(chunk_, 0);
       chunk_.set_chunk_index(chunk_index_);
-      return mapped;
+      return num_local_chunks;
     }
     chunk_manager_.reset();
   }
@@ -856,9 +884,10 @@ bool QubitVectorThrust<data_t>::chunk_setup(int chunk_bits, int num_qubits,
     chunk_manager_ = std::make_shared<Chunk::ChunkManager<data_t>>();
     chunk_manager_->set_num_threads_per_group(num_threads_per_group_);
     chunk_manager_->set_num_creg_bits(num_creg_bits_ + num_cmem_bits_);
-    chunk_manager_->Allocate(chunk_bits, num_qubits, num_local_chunks,
-                             chunk_index_, max_matrix_bits_,
-                             is_density_matrix(), cuStateVec_enable_);
+    num_chunks_allocated = chunk_manager_->Allocate(
+        chunk_bits, num_qubits, num_local_chunks, chunk_index_,
+        max_matrix_bits_, max_sampling_shots_, is_density_matrix(),
+        target_gpus_, cuStateVec_enable_);
   }
 
   multi_chunk_distribution_ = false;
@@ -866,45 +895,46 @@ bool QubitVectorThrust<data_t>::chunk_setup(int chunk_bits, int num_qubits,
     multi_chunk_distribution_ = true;
   }
 
-  chunk_.unmap();
-  buffer_chunk_.unmap();
+  if (chunk_.is_mapped())
+    chunk_manager_->UnmapChunk(chunk_);
+  if (buffer_chunk_.is_mapped())
+    chunk_manager_->UnmapBufferChunk(buffer_chunk_);
   send_chunk_.unmap();
   recv_chunk_.unmap();
 
   // mapping/setting chunk
-  bool mapped = chunk_manager_->MapChunk(chunk_, 0);
   chunk_.set_chunk_index(chunk_index_);
+  chunk_manager_->MapChunk(chunk_, 0);
 
-  return mapped;
+  return num_chunks_allocated;
 }
 
 template <typename data_t>
-bool QubitVectorThrust<data_t>::chunk_setup(QubitVectorThrust<data_t> &base,
-                                            const uint_t chunk_index) {
-  chunk_manager_ = base.chunk_manager_;
-
+uint_t
+QubitVectorThrust<data_t>::chunk_setup(const QubitVectorThrust<data_t> &base,
+                                       const uint_t chunk_index) {
   multi_chunk_distribution_ = base.multi_chunk_distribution_;
-  if (!multi_chunk_distribution_) {
-    if (chunk_manager_->chunk_bits() == chunk_manager_->num_qubits()) {
-      multi_shots_ = true;
-      base.multi_shots_ = true;
-    }
-  }
   cuStateVec_enable_ = base.cuStateVec_enable_;
+  target_gpus_ = base.target_gpus_;
 
   // set global chunk ID / shot ID
   chunk_index_ = chunk_index;
+  chunk_.set_chunk_index(chunk_index_);
 
-  chunk_.unmap();
-  buffer_chunk_.unmap();
+  if (buffer_chunk_.is_mapped())
+    chunk_manager_->UnmapBufferChunk(buffer_chunk_);
   send_chunk_.unmap();
   recv_chunk_.unmap();
 
-  // mapping/setting chunk
-  bool mapped = chunk_manager_->MapChunk(chunk_, 0);
-  chunk_.set_chunk_index(chunk_index_);
+  if (chunk_.is_mapped()) {
+    return 0;
+  }
 
-  return mapped;
+  // mapping/setting chunk
+  chunk_manager_ = base.chunk_manager_;
+  chunk_manager_->MapChunk(chunk_, 0);
+
+  return 0;
 }
 
 template <typename data_t>
@@ -913,6 +943,12 @@ void QubitVectorThrust<data_t>::set_max_matrix_bits(int_t bits) {
     max_matrix_bits_ = bits;
   }
 }
+
+template <typename data_t>
+void QubitVectorThrust<data_t>::set_max_sampling_shots(int_t shots) {
+  max_sampling_shots_ = shots;
+}
+
 template <typename data_t>
 void QubitVectorThrust<data_t>::set_num_qubits(size_t num_qubits) {
   num_qubits_ = num_qubits;
@@ -946,8 +982,9 @@ size_t QubitVectorThrust<data_t>::required_memory_mb(uint_t num_qubits) const {
 
   size_t unit = std::log2(sizeof(std::complex<data_t>));
   size_t shift_mb = std::max<int_t>(0, num_qubits + unit - 20);
+  if (shift_mb >= 63)
+    return SIZE_MAX;
   size_t mem_mb = 1ULL << shift_mb;
-
   return mem_mb;
 }
 
@@ -1006,14 +1043,16 @@ std::complex<double> QubitVectorThrust<data_t>::inner_product() const {
 
   vec0 = (data_t *)chunk_.pointer();
   vec1 = (data_t *)thrust::raw_pointer_cast(checkpoint_.data());
-#ifdef AER_THRUST_CUDA
+#ifdef AER_THRUST_GPU
   cudaStream_t strm = chunk_.stream();
   if (strm)
     dot = thrust::inner_product(thrust::device, vec0, vec0 + data_size_ * 2,
                                 vec1, 0.0);
+#ifndef AER_THRUST_ROCM_DISABLE_THRUST_OMP
   else
     dot = thrust::inner_product(thrust::omp::par, vec0, vec0 + data_size_ * 2,
                                 vec1, 0.0);
+#endif
 #else
   if (num_qubits_ > omp_threshold_ && omp_threads_ > 1)
     dot = thrust::inner_product(thrust::device, vec0, vec0 + data_size_ * 2,
@@ -1150,16 +1189,16 @@ template <typename data_t>
 bool QubitVectorThrust<data_t>::enable_batch(bool flg) const {
   bool prev = enable_batch_;
 
-  //  if(flg != prev){
-  //    chunk_.synchronize();
-  //  }
+  if (flg != prev) {
+    chunk_.synchronize();
+  }
   enable_batch_ = flg;
 
   return prev;
 }
 
 template <typename data_t>
-uint_t QubitVectorThrust<data_t>::get_chunk_count(void) {
+uint_t QubitVectorThrust<data_t>::get_chunk_count(void) const {
   if (multi_chunk_distribution_) {
     if (chunk_.device() < 0 || cuStateVec_enable_)
       return 1;
@@ -1168,6 +1207,8 @@ uint_t QubitVectorThrust<data_t>::get_chunk_count(void) {
   } else {      // multi-shots
     if (enable_batch_ && chunk_.pos() != 0)
       return 0; // first chunk execute all in batch
+    else if (!enable_batch_)
+      return 1;
   }
   return chunk_.container()->num_chunks();
 }
@@ -1219,7 +1260,7 @@ void QubitVectorThrust<data_t>::initialize_from_vector(const list_t &statevec) {
   int_t i;
 #pragma omp parallel for if (num_qubits_ > omp_threshold_ && omp_threads_ > 1) \
     num_threads(omp_threads_)
-  for (i = 0; i < data_size_; i++) {
+  for (i = 0; i < (int_t)data_size_; i++) {
     tmp[i] = statevec[i];
   }
   initialize_from_data(&tmp[0], tmp.size());
@@ -1281,7 +1322,7 @@ void QubitVectorThrust<data_t>::initialize_creg(
     if (chunk_.pos() == 0) {
       chunk_.container()->allocate_creg(num_cmem_bits_, num_creg_bits_);
 
-      int_t i;
+      uint_t i;
       for (i = 0; i < num_register; i++) {
         if (register_hex[register_hex.size() - 1 - i] == '0') {
           store_cregister(i, 0);
@@ -1327,7 +1368,7 @@ void QubitVectorThrust<data_t>::apply_function(Function func,
   chunk_.Execute(func, chunk_count);
 
 #ifdef AER_DEBUG
-  DebugMsg(func.name(), chunk_count);
+  DebugMsg(func.name(), (int)chunk_count);
   DebugDump();
 #endif
 }
@@ -1342,8 +1383,8 @@ void QubitVectorThrust<data_t>::apply_function(
     if (!cuStateVec_enable_ && func.batch_enable() &&
         ((multi_chunk_distribution_ && chunk_.device() >= 0) ||
          enable_batch_)) {
-      if (chunk_.pos() ==
-          0) // only first chunk on device calculates all the chunks
+      // only first chunk on device calculates all the chunks
+      if (chunk_.pos() == 0)
         chunk_count = chunk_.container()->num_chunks();
       else
         return;
@@ -1358,7 +1399,7 @@ void QubitVectorThrust<data_t>::apply_function(
   chunk_.Execute(func, chunk_count);
 
 #ifdef AER_DEBUG
-  DebugMsg(func.name(), chunk_count);
+  DebugMsg(func.name(), (int)chunk_count);
   DebugDump();
 #endif
 }
@@ -1368,7 +1409,7 @@ template <typename Function>
 void QubitVectorThrust<data_t>::apply_function_sum(double *pSum, Function func,
                                                    bool async) const {
   uint_t count = 1;
-#ifdef AER_THRUST_CUDA
+#ifdef AER_THRUST_GPU
   if (!cuStateVec_enable_ && func.batch_enable() &&
       ((multi_chunk_distribution_ && chunk_.device() >= 0 &&
         num_qubits_ == num_qubits()) ||
@@ -1398,7 +1439,7 @@ template <typename Function>
 void QubitVectorThrust<data_t>::apply_function_sum2(double *pSum, Function func,
                                                     bool async) const {
   uint_t count = 1;
-#ifdef AER_THRUST_CUDA
+#ifdef AER_THRUST_GPU
   if (!cuStateVec_enable_ && func.batch_enable() &&
       ((multi_chunk_distribution_ && chunk_.device() >= 0 &&
         num_qubits_ == num_qubits()) ||
@@ -1487,7 +1528,6 @@ void QubitVectorThrust<data_t>::apply_multiplexer(
   for (const auto &q : control_qubits) {
     qubits.push_back(q);
   }
-  size_t N = qubits.size();
 
   cvector_t<double> matMP(DIM * DIM, 0.0);
   uint_t b, i, j;
@@ -1534,6 +1574,42 @@ void QubitVectorThrust<data_t>::apply_permutation_matrix(
   chunk_.apply_permutation(qubits, pairs, count);
 }
 
+template <typename data_t>
+void QubitVectorThrust<data_t>::apply_batched_matrix(
+    const reg_t &qubits, const cvector_t<double> &mat,
+    const uint_t num_matrices, const uint_t num_shots_per_matrix) {
+  uint_t count = get_chunk_count();
+  if (count == 0)
+    return;
+
+  uint_t matrix_size = mat.size() / num_matrices;
+  uint_t num_control_bits = 0;
+  if ((1ull << (qubits.size() * 2)) != matrix_size) {
+    num_control_bits = qubits.size() - 1;
+  }
+
+  chunk_.apply_batched_matrix(qubits, num_control_bits, mat,
+                              num_shots_per_matrix, count);
+}
+
+template <typename data_t>
+void QubitVectorThrust<data_t>::apply_batched_diagonal_matrix(
+    const reg_t &qubits, const cvector_t<double> &mat,
+    const uint_t num_matrices, const uint_t num_shots_per_matrix) {
+  uint_t count = get_chunk_count();
+  if (count == 0)
+    return;
+
+  uint_t matrix_size = mat.size() / num_matrices;
+  uint_t num_control_bits = 0;
+  if ((1ull << qubits.size()) != matrix_size) {
+    num_control_bits = qubits.size() - 1;
+  }
+
+  chunk_.apply_batched_diagonal_matrix(qubits, num_control_bits, mat,
+                                       num_shots_per_matrix, count);
+}
+
 /*******************************************************************************
  *
  * APPLY OPTIMIZED GATES
@@ -1550,7 +1626,7 @@ void QubitVectorThrust<data_t>::apply_mcx(const reg_t &qubits) {
     return;
 
   if (register_blocking_) {
-    int i;
+    uint_t i;
     uint_t mask = 0;
     for (i = 0; i < qubits.size() - 1; i++) {
       mask |= (1ull << qubits[i]);
@@ -1568,7 +1644,7 @@ void QubitVectorThrust<data_t>::apply_mcy(const reg_t &qubits) {
     return;
 
   if (register_blocking_) {
-    int i;
+    uint_t i;
     uint_t mask = 0;
     for (i = 0; i < qubits.size() - 1; i++) {
       mask |= (1ull << qubits[i]);
@@ -1601,7 +1677,7 @@ template <typename data_t>
 void QubitVectorThrust<data_t>::apply_chunk_swap(const reg_t &qubits,
                                                  QubitVectorThrust<data_t> &src,
                                                  bool write_back) {
-  int q0, q1, t;
+  uint_t q0, q1, t;
 
   q0 = qubits[0];
   q1 = qubits[1];
@@ -1682,7 +1758,7 @@ void QubitVectorThrust<data_t>::apply_chunk_swap(const reg_t &qubits,
 template <typename data_t>
 void QubitVectorThrust<data_t>::apply_chunk_swap(const reg_t &qubits,
                                                  uint_t remote_chunk_index) {
-  int q0, q1, t;
+  uint_t q0, q1, t;
 
   q0 = qubits[qubits.size() - 2];
   q1 = qubits[qubits.size() - 1];
@@ -1763,7 +1839,7 @@ void QubitVectorThrust<data_t>::apply_mcphase(
     return;
 
   if (register_blocking_) {
-    int i;
+    uint_t i;
     uint_t mask = 0;
     for (i = 0; i < qubits.size() - 1; i++) {
       mask |= (1ull << qubits[i]);
@@ -1798,7 +1874,7 @@ void QubitVectorThrust<data_t>::apply_mcu(const reg_t &qubits,
       return;
     } else {
       if (register_blocking_) {
-        int i;
+        uint_t i;
         uint_t mask = 0;
         for (i = 0; i < qubits.size() - 1; i++) {
           mask |= (1ull << qubits[i]);
@@ -1820,7 +1896,7 @@ void QubitVectorThrust<data_t>::apply_mcu(const reg_t &qubits,
       return;
     } else {
       if (register_blocking_) {
-        int i;
+        uint_t i;
         uint_t mask = 0;
         for (i = 0; i < qubits.size() - 1; i++) {
           mask |= (1ull << qubits[i]);
@@ -1899,7 +1975,7 @@ double QubitVectorThrust<data_t>::norm() const {
   double ret;
   uint_t count = 1;
 
-#ifdef AER_THRUST_CUDA
+#ifdef AER_THRUST_GPU
   if (enable_batch_ && ((multi_chunk_distribution_ && chunk_.device() >= 0) ||
                         !multi_chunk_distribution_)) {
     if (chunk_.pos() != 0)
@@ -1920,65 +1996,19 @@ double QubitVectorThrust<data_t>::norm() const {
 template <typename data_t>
 double QubitVectorThrust<data_t>::norm(const reg_t &qubits,
                                        const cvector_t<double> &mat) const {
-  const size_t N = qubits.size();
-
-  if (N == 1) {
-    return norm(qubits[0], mat);
-  } else {
-    auto qubits_sorted = qubits;
-    std::sort(qubits_sorted.begin(), qubits_sorted.end());
-    for (int_t i = 0; i < N; i++) {
-      qubits_sorted.push_back(qubits[i]);
+  uint_t count = 1;
+#ifdef AER_THRUST_GPU
+  if (!cuStateVec_enable_ &&
+      ((multi_chunk_distribution_ && chunk_.device() >= 0 &&
+        num_qubits_ == num_qubits()) ||
+       (enable_batch_))) {
+    if (chunk_.pos() != 0) {
+      return 0.0;
     }
-
-    chunk_.StoreMatrix(mat);
-    chunk_.StoreUintParams(qubits_sorted);
-
-    double ret;
-    apply_function_sum(&ret, Chunk::NormMatrixMultNxN<data_t>(N));
-    return ret;
+    count = chunk_.container()->num_chunks();
   }
-}
-
-template <typename data_t>
-double
-QubitVectorThrust<data_t>::norm_diagonal(const reg_t &qubits,
-                                         const cvector_t<double> &mat) const {
-
-  const uint_t N = qubits.size();
-
-  if (N == 1) {
-    return norm_diagonal(qubits[0], mat);
-  } else {
-    chunk_.StoreMatrix(mat);
-    chunk_.StoreUintParams(qubits);
-
-    double ret;
-    apply_function_sum(&ret, Chunk::NormDiagonalMultNxN<data_t>(qubits));
-    return ret;
-  }
-}
-
-//------------------------------------------------------------------------------
-// Single-qubit specialization
-//------------------------------------------------------------------------------
-template <typename data_t>
-double QubitVectorThrust<data_t>::norm(const uint_t qubit,
-                                       const cvector_t<double> &mat) const {
-  double ret;
-  apply_function_sum(&ret, Chunk::NormMatrixMult2x2<data_t>(mat, qubit));
-
-  return ret;
-}
-
-template <typename data_t>
-double
-QubitVectorThrust<data_t>::norm_diagonal(const uint_t qubit,
-                                         const cvector_t<double> &mat) const {
-  double ret;
-  apply_function_sum(&ret, Chunk::NormDiagonalMult2x2<data_t>(mat, qubit));
-
-  return ret;
+#endif
+  return chunk_.expval_matrix(qubits, mat, count);
 }
 
 /*******************************************************************************
@@ -2002,8 +2032,6 @@ std::vector<double> QubitVectorThrust<data_t>::probabilities() const {
   DebugMsg("calling probabilities");
 #endif
 
-#pragma omp parallel for if (num_qubits_ > omp_threshold_ && omp_threads_ > 1) \
-    num_threads(omp_threads_)
   for (int_t j = 0; j < END; j++) {
     probs[j] = probability(j);
   }
@@ -2223,7 +2251,7 @@ template <typename data_t>
 void QubitVectorThrust<data_t>::apply_batched_measure(
     const reg_t &qubits, std::vector<RngEngine> &rng, const reg_t &cmemory,
     const reg_t &cregs) {
-  const int_t DIM = 1 << qubits.size();
+  const uint_t DIM = 1 << qubits.size();
   uint_t i, count = 1;
   if (enable_batch_) {
     if (chunk_.pos() != 0) {
@@ -2357,7 +2385,7 @@ public:
 template <typename data_t>
 void QubitVectorThrust<data_t>::apply_batched_reset(
     const reg_t &qubits, std::vector<RngEngine> &rng) {
-  const int_t DIM = 1 << qubits.size();
+  const uint_t DIM = 1 << qubits.size();
   uint_t i, count = 1;
   if (enable_batch_) {
     if (chunk_.pos() != 0) {
@@ -2518,7 +2546,6 @@ public:
     uint_t *mask;
     uint_t val = 1;
     n64 = (this->num_creg_bits_ + 63) >> 6;
-    int j;
 
     mask = this->params_;
 
@@ -2596,7 +2623,7 @@ template <typename data_t>
 reg_t QubitVectorThrust<data_t>::sample_measure(
     const std::vector<double> &rnds) const {
   uint_t count = 1;
-#ifdef AER_THRUST_CUDA
+#ifdef AER_THRUST_GPU
   if ((multi_chunk_distribution_ && chunk_.device() >= 0) || enable_batch_) {
     if (chunk_.pos() != 0)
       return reg_t(); // first chunk execute all in batch
@@ -2650,6 +2677,39 @@ QubitVectorThrust<data_t>::expval_pauli(const reg_t &qubits,
   apply_function_sum(
       &ret, Chunk::expval_pauli_XYZ_func<data_t>(x_mask, z_mask, x_max, phase));
   return ret;
+}
+
+template <typename data_t>
+void QubitVectorThrust<data_t>::batched_expval_pauli(
+    std::vector<double> &val, const reg_t &qubits, const std::string &pauli,
+    bool variance, std::complex<double> param, bool last,
+    const complex_t initial_phase) const {
+  uint_t count = 1;
+  if (enable_batch_) {
+    if (chunk_.pos() != 0) {
+      return; // first chunk execute all in batch
+    }
+    count = chunk_.container()->num_chunks();
+  }
+
+  bool init = false;
+  if (val.size() == 0) {
+    if (variance)
+      val.resize(count * 2);
+    else
+      val.resize(count);
+    init = true;
+  }
+
+  chunk_.batched_expval_pauli(count, qubits, pauli, variance, param, init,
+                              initial_phase);
+  if (last) {
+    if (variance)
+      chunk_.copy_reduce_buffer(val, 2);
+    else
+      chunk_.copy_reduce_buffer(val, 1);
+    chunk_.synchronize();
+  }
 }
 
 template <typename data_t>
@@ -2836,12 +2896,11 @@ void QubitVectorThrust<data_t>::apply_batched_pauli_ops(
   }
   uint_t count = ops.size();
   int num_inner_threads = omp_get_max_threads() / num_threads_per_group_;
-  int_t i;
 
   reg_t params(4 * count);
 
   auto count_paulis = [this, &params, ops](int_t i) {
-    int_t j;
+    uint_t j;
     uint_t x_max = 0;
     uint_t num_y = 0;
     uint_t x_mask = 0;
@@ -2913,7 +2972,6 @@ public:
     thrust::complex<data_t> q0, q1;
     thrust::complex<data_t> *vec0;
     thrust::complex<data_t> *vec1;
-    double p, p0, p1, rnd;
 
     uint_t iChunk = i >> this->chunk_bits_;
     double scale =
@@ -2950,7 +3008,7 @@ public:
   __host__ __device__ void
   run_with_cache(uint_t _tid, uint_t _idx,
                  thrust::complex<data_t> *_cache) const {
-    uint_t j, threadID;
+    uint_t j;
     thrust::complex<data_t> q, r;
     thrust::complex<double> m;
     uint_t mat_size, irow;
@@ -3004,7 +3062,6 @@ public:
   __host__ __device__ void operator()(const uint_t &i) const {
     uint_t iChunk = i;
     double p0, p1, rnd;
-    bool mult = false;
 
     p0 = reduce_[iChunk * reduce_buf_size_];
     probs_[iChunk + QV_RESET_CURRENT_PROB * prob_buf_size_] = p0;
@@ -3041,7 +3098,6 @@ void QubitVectorThrust<data_t>::apply_batched_kraus(
     std::vector<RngEngine> &rng) {
   const size_t N = qubits.size();
   uint_t i, count;
-  double ret;
 
   count = chunk_.container()->num_chunks();
 
@@ -3124,10 +3180,10 @@ template <typename data_t>
 class bfunc_kernel : public Chunk::GateFuncBase<data_t> {
 protected:
   uint_t bfunc_num_regs_;
-  Operations::RegComparison bfunc_;
+  Operations::BinaryOp bfunc_;
 
 public:
-  bfunc_kernel(uint_t n, Operations::RegComparison bfunc) {
+  bfunc_kernel(uint_t n, Operations::BinaryOp bfunc) {
     bfunc_num_regs_ = n; // number of registers to be updated
     bfunc_ = bfunc;
   }
@@ -3153,26 +3209,26 @@ public:
       comp = (this->cregs_[iChunk * n64 + n64 - j - 1] & mask[n64 - j - 1]) -
              target[n64 - j - 1];
       if (comp < 0) {
-        if (bfunc_ == Operations::RegComparison::Less ||
-            bfunc_ == Operations::RegComparison::LessEqual) {
+        if (bfunc_ == Operations::BinaryOp::Less ||
+            bfunc_ == Operations::BinaryOp::LessEqual) {
           break;
-        } else if (bfunc_ == Operations::RegComparison::Equal ||
-                   bfunc_ == Operations::RegComparison::Greater ||
-                   bfunc_ == Operations::RegComparison::GreaterEqual) {
+        } else if (bfunc_ == Operations::BinaryOp::Equal ||
+                   bfunc_ == Operations::BinaryOp::Greater ||
+                   bfunc_ == Operations::BinaryOp::GreaterEqual) {
           ret = false;
           break;
         }
       } else if (comp > 0) {
-        if (bfunc_ == Operations::RegComparison::Greater ||
-            bfunc_ == Operations::RegComparison::GreaterEqual) {
+        if (bfunc_ == Operations::BinaryOp::Greater ||
+            bfunc_ == Operations::BinaryOp::GreaterEqual) {
           break;
-        } else if (bfunc_ == Operations::RegComparison::Equal ||
-                   bfunc_ == Operations::RegComparison::Less ||
-                   bfunc_ == Operations::RegComparison::LessEqual) {
+        } else if (bfunc_ == Operations::BinaryOp::Equal ||
+                   bfunc_ == Operations::BinaryOp::Less ||
+                   bfunc_ == Operations::BinaryOp::LessEqual) {
           ret = false;
           break;
         }
-      } else if (bfunc_ == Operations::RegComparison::NotEqual &&
+      } else if (bfunc_ == Operations::BinaryOp::NotEqual &&
                  mask[n64 - j - 1] != 0) {
         ret = false;
         break;
@@ -3204,7 +3260,7 @@ void QubitVectorThrust<data_t>::apply_bfunc(const Operations::Op &op) {
     return; // first chunk execute all in batch
 
   reg_t params;
-  int_t i, n64, n, iparam;
+  uint_t i, n64, n, iparam;
 
   // registers to be updated
   for (i = 0; i < op.registers.size(); i++)
@@ -3237,7 +3293,7 @@ void QubitVectorThrust<data_t>::apply_bfunc(const Operations::Op &op) {
 
   chunk_.StoreUintParams(params);
 
-  apply_function(bfunc_kernel<data_t>(op.registers.size(), op.bfunc));
+  apply_function(bfunc_kernel<data_t>(op.registers.size(), op.binary_op));
 
   chunk_.container()->request_creg_update();
 }
@@ -3315,7 +3371,7 @@ void QubitVectorThrust<data_t>::apply_roerror(const Operations::Op &op,
 
   reg_t params;
   std::vector<double> probs;
-  int_t i, j, offset;
+  uint_t i, offset;
 
   for (i = 0; i < op.memory.size(); i++)
     params.push_back(op.memory[i]);

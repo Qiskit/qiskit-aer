@@ -12,6 +12,7 @@
 """
 State class that handles internal C++ state safely
 """
+
 from enum import Enum
 import numpy as np
 
@@ -467,6 +468,13 @@ class AerState:
         self._assert_in_allocated_qubits(qubits)
         # measure and update state
         return self._native_state.apply_measure(qubits)
+
+    def apply_initialize(self, qubits, vec):
+        """apply an initialize operation."""
+        self._assert_allocated_or_mapped()
+        self._assert_in_allocated_qubits(qubits)
+        # update state
+        return self._native_state.apply_initialize(qubits, vec)
 
     def apply_reset(self, qubits):
         """apply a reset operation."""

@@ -12,20 +12,26 @@
 
 # pylint: disable=invalid-name
 """
-Qiskit Aer simulator backend utils
+Aer simulator backend utils
 """
+
 import os
 from math import log2
-from qiskit.utils import local_hardware_info
+
+from types import SimpleNamespace
+
+import psutil
 from qiskit.circuit import QuantumCircuit
-from qiskit.compiler import assemble
-from qiskit.qobj import QasmQobjInstruction
 from qiskit.result import ProbDistribution
 from qiskit.quantum_info import Clifford
+
 from .compatibility import Statevector, DensityMatrix, StabilizerState, Operator, SuperOp
 
+# pylint: disable=import-error, no-name-in-module, abstract-method
+from .controller_wrappers import aer_initialize_libraries
+
 # Available system memory
-SYSTEM_MEMORY_GB = local_hardware_info()["memory"]
+SYSTEM_MEMORY_GB = psutil.virtual_memory().total / (1024**3)
 
 # Max number of qubits for complex double statevector
 # given available system memory
@@ -34,6 +40,7 @@ MAX_QUBITS_STATEVECTOR = int(log2(SYSTEM_MEMORY_GB * (1024**3) / 16))
 # Location where we put external libraries that will be
 # loaded at runtime by the simulator extension
 LIBRARY_DIR = os.path.dirname(__file__)
+aer_initialize_libraries(LIBRARY_DIR)
 
 LEGACY_METHOD_MAP = {
     "statevector_cpu": ("statevector", "CPU"),
@@ -85,6 +92,10 @@ BASIS_GATES = {
             "rzz",
             "rzx",
             "ccx",
+            "ccz",
+            "crx",
+            "cry",
+            "crz",
             "cswap",
             "mcx",
             "mcy",
@@ -104,11 +115,10 @@ BASIS_GATES = {
             "unitary",
             "diagonal",
             "multiplexer",
-            "initialize",
-            "delay",
             "pauli",
             "mcx_gray",
             "ecr",
+            "store",
         ]
     ),
     "density_matrix": sorted(
@@ -146,7 +156,6 @@ BASIS_GATES = {
             "ccx",
             "unitary",
             "diagonal",
-            "delay",
             "pauli",
             "ecr",
         ]
@@ -177,7 +186,6 @@ BASIS_GATES = {
             "ccx",
             "unitary",
             "roerror",
-            "delay",
             "pauli",
             "r",
             "rx",
@@ -190,7 +198,8 @@ BASIS_GATES = {
             "csx",
             "cswap",
             "diagonal",
-            "initialize",
+            "ecr",
+            "store",
         ]
     ),
     "stabilizer": sorted(
@@ -208,8 +217,16 @@ BASIS_GATES = {
             "cy",
             "cz",
             "swap",
-            "delay",
             "pauli",
+            "ecr",
+            "rz",
+            "rx",
+            "ry",
+            "rzz",
+            "rxx",
+            "ryy",
+            "rzx",
+            "store",
         ]
     ),
     "extended_stabilizer": sorted(
@@ -233,8 +250,16 @@ BASIS_GATES = {
             "p",
             "ccx",
             "ccz",
-            "delay",
             "pauli",
+            "ecr",
+            "rz",
+            "rx",
+            "ry",
+            "rzz",
+            "rxx",
+            "ryy",
+            "rzx",
+            "store",
         ]
     ),
     "unitary": sorted(
@@ -274,7 +299,11 @@ BASIS_GATES = {
             "rzz",
             "rzx",
             "ccx",
+            "ccz",
             "cswap",
+            "crx",
+            "cry",
+            "crz",
             "mcx",
             "mcy",
             "mcz",
@@ -293,9 +322,9 @@ BASIS_GATES = {
             "unitary",
             "diagonal",
             "multiplexer",
-            "delay",
             "pauli",
             "ecr",
+            "store",
         ]
     ),
     "superop": sorted(
@@ -333,8 +362,8 @@ BASIS_GATES = {
             "ccx",
             "unitary",
             "diagonal",
-            "delay",
             "pauli",
+            "store",
         ]
     ),
     "tensor_network": sorted(
@@ -374,7 +403,11 @@ BASIS_GATES = {
             "rzz",
             "rzx",
             "ccx",
+            "ccz",
             "cswap",
+            "crx",
+            "cry",
+            "crz",
             "mcx",
             "mcy",
             "mcz",
@@ -393,10 +426,10 @@ BASIS_GATES = {
             "unitary",
             "diagonal",
             "multiplexer",
-            "initialize",
-            "delay",
             "pauli",
             "mcx_gray",
+            "ecr",
+            "store",
         ]
     ),
 }
@@ -414,15 +447,6 @@ BASIS_GATES[None] = BASIS_GATES["automatic"] = sorted(
 )
 
 
-def cpp_execute_qobj(controller, qobj):
-    """Execute qobj on C++ controller wrapper"""
-
-    # Location where we put external libraries that will be
-    # loaded at runtime by the simulator extension
-    qobj.config.library_dir = LIBRARY_DIR
-    return controller(qobj)
-
-
 def cpp_execute_circuits(controller, aer_circuits, noise_model, config):
     """Execute aer circuits on C++ controller wrapper"""
 
@@ -435,59 +459,23 @@ def cpp_execute_circuits(controller, aer_circuits, noise_model, config):
     return controller.execute(aer_circuits, noise_model, config)
 
 
-def available_methods(controller, methods, devices):
-    """Check available simulation methods by running a dummy circuit."""
-    # Test methods are available using the controller
-    dummy_circ = QuantumCircuit(1)
-    dummy_circ.i(0)
+def available_methods(methods, devices):
+    """Check available simulation methods"""
 
     valid_methods = []
-    for device in devices:
-        for method in methods:
-            if method not in valid_methods:
-                qobj = assemble(
-                    dummy_circ, optimization_level=0, shots=1, method=method, device=device
-                )
-                result = cpp_execute_qobj(controller, qobj)
-                if result.get("success", False):
-                    valid_methods.append(method)
+    for method in methods:
+        if method == "tensor_network":
+            if "GPU" in devices:
+                valid_methods.append(method)
+        else:
+            valid_methods.append(method)
     return tuple(valid_methods)
 
 
-def available_devices(controller, devices):
-    """Check available simulation devices by running a dummy circuit."""
-    # Test methods are available using the controller
-    dummy_circ = QuantumCircuit(1)
-    dummy_circ.i(0)
-
-    valid_devices = []
-    for device in devices:
-        qobj = assemble(
-            dummy_circ, optimization_level=0, shots=1, method="statevector", device=device
-        )
-        result = cpp_execute_qobj(controller, qobj)
-        if result.get("success", False):
-            valid_devices.append(device)
-    return tuple(valid_devices)
-
-
-def add_final_save_instruction(qobj, state):
-    """Add final save state instruction to all experiments in a qobj."""
-
-    def save_inst(num_qubits):
-        """Return n-qubit save statevector inst"""
-        return QasmQobjInstruction(
-            name=f"save_{state}",
-            qubits=list(range(num_qubits)),
-            label=f"{state}",
-            snapshot_type="single",
-        )
-
-    for exp in qobj.experiments:
-        num_qubits = exp.config.n_qubits
-        exp.instructions.append(save_inst(num_qubits))
-
-    return qobj
+def available_devices(controller):
+    """return available simulation devices"""
+    dev = controller.available_devices()
+    return tuple(dev)
 
 
 def add_final_save_op(aer_circuits, state):
@@ -498,14 +486,6 @@ def add_final_save_op(aer_circuits, state):
         aer_circuit.save_state(list(range(num_qubits)), f"save_{state}", "single", state)
 
     return aer_circuits
-
-
-def map_legacy_method_options(qobj):
-    """Map legacy method names of qasm simulator to aer simulator options"""
-    method = getattr(qobj.config, "method", None)
-    if method in LEGACY_METHOD_MAP:
-        qobj.config.method, qobj.config.device = LEGACY_METHOD_MAP[method]
-    return qobj
 
 
 def map_legacy_method_config(config):
@@ -553,7 +533,48 @@ def circuit_optypes(circuit):
     if not isinstance(circuit, QuantumCircuit):
         return set()
     optypes = set()
-    for inst, _, _ in circuit._data:
-        optypes.update(type(inst).mro())
+    for instruction in circuit.data:
+        optypes.update(type(instruction.operation).mro())
     optypes.discard(object)
     return optypes
+
+
+class CircuitHeader(SimpleNamespace):
+    """A class used to represent a dictionary header in circuit objects."""
+
+    def __init__(self, **kwargs):
+        """Instantiate a new circuit dict field object.
+
+        Args:
+            kwargs: arbitrary keyword arguments that can be accessed as
+                attributes of the object.
+        """
+        self.__dict__.update(kwargs)
+
+    def to_dict(self):
+        """Return a dictionary format representation of the circuit.
+
+        Returns:
+            dict: The dictionary form of the CircuitHeader.
+        """
+        return self.__dict__
+
+    @classmethod
+    def from_dict(cls, data):
+        """Create a new header object from a dictionary.
+
+        Args:
+            data (dict): A dictionary representing the header to create. It
+                will be in the same format as output by :func:`to_dict`.
+
+        Returns:
+            CircuitHeader: The CircuitHeader from the input dictionary.
+        """
+
+        return cls(**data)
+
+    def __eq__(self, other):
+        if isinstance(other, self.__class__):
+            if self.__dict__ == other.__dict__:
+                return True
+        return False

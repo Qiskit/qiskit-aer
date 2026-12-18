@@ -28,18 +28,353 @@
 #include "simulators/stabilizer/clifford.hpp"
 
 namespace AER {
+
+class ClassicalRegister;
+
 namespace Operations {
 
-// Comparisons enum class used for Boolean function operation.
-// these are used to compare two hexadecimal strings and return a bool
-// for now we only have one comparison Equal, but others will be added
-enum class RegComparison {
+// Operator enum class used for unary classical expression.
+enum class UnaryOp { BitNot, LogicNot };
+
+// Operator enum class used for binary classical expression or boolean
+// function operation.
+enum class BinaryOp {
+  BitAnd,
+  BitOr,
+  BitXor,
+  LogicAnd,
+  LogicOr,
   Equal,
   NotEqual,
   Less,
   LessEqual,
   Greater,
   GreaterEqual
+};
+
+bool isBoolBinaryOp(const BinaryOp binary_op);
+bool isBoolBinaryOp(const BinaryOp binary_op) {
+  return binary_op != BinaryOp::BitAnd && binary_op != BinaryOp::BitOr &&
+         binary_op != BinaryOp::BitXor;
+}
+
+uint_t truncate(const uint_t val, const size_t width);
+uint_t truncate(const uint_t val, const size_t width) {
+  size_t shift = 64 - width;
+  return (val << shift) >> shift;
+}
+
+enum class CExprType { Expr, Var, Value, Cast, Unary, Binary, Nop };
+
+enum class ValueType { Bool, Uint };
+
+class ScalarType {
+public:
+  ScalarType(const ValueType _type, const size_t width_)
+      : type(_type), width(width_) {}
+
+public:
+  const ValueType type;
+  const size_t width;
+};
+
+template <typename T>
+inline std::shared_ptr<T> get_wider_type(std::shared_ptr<T> left,
+                                         std::shared_ptr<T> right) {
+  if (left->width > right->width)
+    return left;
+  else
+    return right;
+}
+
+class Uint : public ScalarType {
+public:
+  Uint(const size_t size) : ScalarType(ValueType::Uint, size) {}
+};
+
+class Bool : public ScalarType {
+public:
+  Bool() : ScalarType(ValueType::Bool, 1) {}
+};
+
+class CExpr {
+public:
+  CExpr(const CExprType _expr_type, const std::shared_ptr<ScalarType> _type)
+      : expr_type(_expr_type), type(_type) {}
+  virtual bool eval_bool(const std::string &memory) { return false; };
+  virtual uint_t eval_uint(const std::string &memory) { return 0ul; };
+  virtual ~CExpr() = default;
+
+public:
+  const CExprType expr_type;
+  const std::shared_ptr<ScalarType> type;
+};
+
+class CastExpr : public CExpr {
+public:
+  CastExpr(std::shared_ptr<ScalarType> _type,
+           const std::shared_ptr<CExpr> operand_)
+      : CExpr(CExprType::Cast, _type), operand(operand_) {}
+
+  virtual bool eval_bool(const std::string &memory) {
+    if (type->type != ValueType::Bool)
+      throw std::invalid_argument(
+          R"(eval_bool is called for non-bool expression.)");
+    if (operand->type->type == ValueType::Bool)
+      return operand->eval_bool(memory);
+    else if (operand->type->type == ValueType::Uint)
+      return operand->eval_uint(memory) == 0ul;
+    else
+      throw std::invalid_argument(R"(invalid cast: from unknown type.)");
+  }
+
+  virtual uint_t eval_uint(const std::string &memory) {
+    if (type->type != ValueType::Uint)
+      throw std::invalid_argument(
+          R"(eval_uint is called for non-uint expression.)");
+    if (operand->type->type == ValueType::Bool)
+      return operand->eval_bool(memory) ? 1ul : 0ul;
+    else if (operand->type->type == ValueType::Uint)
+      return truncate(operand->eval_uint(memory), type->width);
+    else
+      throw std::invalid_argument(R"(invalid cast: from unknown type.)");
+  }
+
+  virtual ~CastExpr() = default;
+
+public:
+  const std::shared_ptr<CExpr> operand;
+};
+
+class VarExpr : public CExpr {
+public:
+  VarExpr(std::shared_ptr<ScalarType> _type,
+          const std::vector<uint_t> &_cbit_idxs)
+      : CExpr(CExprType::Var, _type), cbit_idxs(_cbit_idxs) {}
+
+  virtual bool eval_bool(const std::string &memory) {
+    if (type->type != ValueType::Bool)
+      throw std::invalid_argument(
+          R"(eval_bool is called for non-bool expression.)");
+    return eval_uint_(memory) != 0ul;
+  }
+
+  virtual uint_t eval_uint(const std::string &memory) {
+    if (type->type != ValueType::Uint)
+      throw std::invalid_argument(
+          R"(eval_uint is called for non-uint expression.)");
+    return eval_uint_(memory);
+  }
+
+  virtual ~VarExpr() = default;
+
+private:
+  uint_t eval_uint_(const std::string &memory) {
+    uint_t val = 0ul;
+    uint_t shift = 0;
+    for (const uint_t cbit_idx : cbit_idxs) {
+      if (memory.size() <= cbit_idx)
+        throw std::invalid_argument(R"(invalid cbit index.)");
+      if (memory[memory.size() - cbit_idx - 1] == '1')
+        val |= (1 << shift);
+      ++shift;
+    }
+    return truncate(val, type->width);
+  }
+
+public:
+  const std::vector<uint_t> cbit_idxs;
+};
+
+class ValueExpr : public CExpr {
+public:
+  ValueExpr(std::shared_ptr<ScalarType> _type)
+      : CExpr(CExprType::Value, _type) {}
+};
+
+class UintValue : public ValueExpr {
+public:
+  UintValue(size_t width, const uint_t value_)
+      : ValueExpr(std::make_shared<Uint>(width)), value(value_) {}
+
+  virtual bool eval_bool(const std::string &memory) {
+    throw std::invalid_argument(
+        R"(eval_bool is called for Uint value without cast.)");
+  }
+
+  virtual uint_t eval_uint(const std::string &memory) { return value; }
+
+  virtual ~UintValue() = default;
+
+public:
+  const uint_t value;
+};
+
+class BoolValue : public ValueExpr {
+public:
+  BoolValue(const bool value_)
+      : ValueExpr(std::make_shared<Bool>()), value(value_) {}
+
+  virtual bool eval_bool(const std::string &memory) { return value != 0ul; }
+
+  virtual uint_t eval_uint(const std::string &memory) {
+    throw std::invalid_argument(
+        R"(eval_uint is called for Bool value without cast.)");
+  }
+
+  virtual ~BoolValue() = default;
+
+public:
+  const bool value;
+};
+
+class UnaryExpr : public CExpr {
+public:
+  UnaryExpr(const UnaryOp op_, const std::shared_ptr<CExpr> &operand_)
+      : CExpr(CExprType::Unary, operand_->type), op(op_), operand(operand_) {}
+
+  virtual bool eval_bool(const std::string &memory) {
+    if (op == UnaryOp::LogicNot || op == UnaryOp::BitNot) {
+      if (operand->type->type == ValueType::Bool) {
+        return !operand->eval_bool(memory);
+      } else if (operand->type->type == ValueType::Uint) {
+        return truncate(~operand->eval_uint(memory), type->width) != 0Ul;
+      }
+    }
+    throw std::invalid_argument(R"(should not reach here.)");
+  }
+
+  virtual uint_t eval_uint(const std::string &memory) {
+    if (op == UnaryOp::LogicNot || op == UnaryOp::BitNot) {
+      if (operand->type->type == ValueType::Bool) {
+        return operand->eval_bool(memory) ? 1UL : 0UL;
+      } else if (operand->type->type == ValueType::Uint) {
+        return truncate(~operand->eval_uint(memory), type->width);
+      }
+    }
+    throw std::invalid_argument(R"(should not reach here.)");
+  }
+
+  virtual ~UnaryExpr() = default;
+
+public:
+  const UnaryOp op;
+  const std::shared_ptr<CExpr> operand;
+};
+
+class BinaryExpr : public CExpr {
+public:
+  BinaryExpr(const BinaryOp op_, const std::shared_ptr<CExpr> &left_,
+             const std::shared_ptr<CExpr> &right_)
+      : CExpr(CExprType::Binary,
+              isBoolBinaryOp(op_) ? std::make_shared<Bool>()
+                                  : get_wider_type(left_->type, right_->type)),
+        op(op_), left(left_), right(right_) {
+
+    if (left->type->type != right->type->type)
+      throw std::invalid_argument(
+          R"(binary expression does not support different types in child expressions.)");
+
+    switch (op) {
+    case BinaryOp::BitAnd:
+    case BinaryOp::BitOr:
+    case BinaryOp::BitXor:
+      break;
+    case BinaryOp::LogicAnd:
+    case BinaryOp::LogicOr:
+      if (left->type->type != ValueType::Bool)
+        throw std::invalid_argument(
+            R"(logic operation allows only for bool expressions.)");
+      break;
+    case BinaryOp::Equal:
+    case BinaryOp::NotEqual:
+      break;
+    case BinaryOp::Less:
+    case BinaryOp::LessEqual:
+    case BinaryOp::Greater:
+    case BinaryOp::GreaterEqual:
+      if (left->type->type != ValueType::Uint)
+        throw std::invalid_argument(
+            R"(comparison operation allows only for uint expressions.)");
+      break;
+    default:
+      throw std::invalid_argument(R"(must not reach here.)");
+    }
+  }
+
+  virtual bool eval_bool(const std::string &memory) {
+    switch (op) {
+    case BinaryOp::BitAnd:
+      if (left->type->type == ValueType::Uint)
+        return eval_uint(memory) != 0;
+      else
+        return left->eval_bool(memory) && right->eval_bool(memory);
+    case BinaryOp::BitOr:
+      if (left->type->type == ValueType::Uint)
+        return eval_uint(memory) != 0;
+      else
+        return left->eval_bool(memory) || right->eval_bool(memory);
+    case BinaryOp::BitXor:
+      if (left->type->type == ValueType::Uint)
+        return eval_uint(memory) != 0;
+      else
+        return left->eval_bool(memory) ^ right->eval_bool(memory);
+    case BinaryOp::LogicAnd:
+      return left->eval_bool(memory) && right->eval_bool(memory);
+    case BinaryOp::LogicOr:
+      return left->eval_bool(memory) || right->eval_bool(memory);
+    case BinaryOp::Equal:
+      if (left->type->type == ValueType::Bool)
+        return left->eval_bool(memory) == right->eval_bool(memory);
+      else
+        return left->eval_uint(memory) == right->eval_uint(memory);
+    case BinaryOp::NotEqual:
+      if (left->type->type == ValueType::Bool)
+        return left->eval_bool(memory) != right->eval_bool(memory);
+      else
+        return left->eval_uint(memory) != right->eval_uint(memory);
+    case BinaryOp::Less:
+      return left->eval_uint(memory) < right->eval_uint(memory);
+    case BinaryOp::LessEqual:
+      return left->eval_uint(memory) <= right->eval_uint(memory);
+    case BinaryOp::Greater:
+      return left->eval_uint(memory) > right->eval_uint(memory);
+    case BinaryOp::GreaterEqual:
+      return left->eval_uint(memory) >= right->eval_uint(memory);
+    default:
+      throw std::invalid_argument(R"(must not reach here.)");
+    }
+  }
+
+  virtual uint_t eval_uint(const std::string &memory) {
+    switch (op) {
+    case BinaryOp::BitAnd:
+      return left->eval_uint(memory) & right->eval_uint(memory);
+    case BinaryOp::BitOr:
+      return left->eval_uint(memory) | right->eval_uint(memory);
+    case BinaryOp::BitXor:
+      return left->eval_uint(memory) ^ right->eval_uint(memory);
+    case BinaryOp::LogicAnd:
+    case BinaryOp::LogicOr:
+    case BinaryOp::Equal:
+    case BinaryOp::NotEqual:
+    case BinaryOp::Less:
+    case BinaryOp::LessEqual:
+    case BinaryOp::Greater:
+    case BinaryOp::GreaterEqual:
+      throw std::invalid_argument(
+          R"(eval_uint is called for binary expression that returns bool.)");
+    default:
+      throw std::invalid_argument(R"(must not reach here.)");
+    }
+  }
+
+  virtual ~BinaryExpr() = default;
+
+public:
+  const BinaryOp op;
+  const std::shared_ptr<CExpr> left;
+  const std::shared_ptr<CExpr> right;
 };
 
 // Enum class for operation types
@@ -86,7 +421,10 @@ enum class OpType {
   set_mps,
   // Control Flow
   jump,
-  mark
+  mark,
+  unary_expr,
+  binary_expr,
+  store
 };
 
 enum class DataSubType {
@@ -225,6 +563,15 @@ inline std::ostream &operator<<(std::ostream &stream, const OpType &type) {
   case OpType::jump:
     stream << "jump";
     break;
+  case OpType::unary_expr:
+    stream << "unary_expr";
+    break;
+  case OpType::binary_expr:
+    stream << "binary_expr";
+    break;
+  case OpType::store:
+    stream << "store";
+    break;
   default:
     stream << "unknown";
   }
@@ -280,10 +627,14 @@ struct Op {
       string_params; // used for label, control-flow, and boolean functions
 
   // Conditional Operations
-  bool conditional = false; // is gate conditional gate
-  uint_t conditional_reg; // (opt) the (single) register location to look up for
-                          // conditional
-  RegComparison bfunc;    // (opt) boolean function relation
+  // is gate conditional gate
+  bool conditional = false;
+  // (opt) the (single) register location to look up for conditional
+  uint_t conditional_reg = 0;
+  // (opt) boolean function relation
+  BinaryOp binary_op;
+  // (opt) classical expression
+  std::shared_ptr<CExpr> expr = nullptr;
 
   // Measurement
   reg_t memory;    // (opt) register operation it acts on (measure)
@@ -304,6 +655,12 @@ struct Op {
 
   // Save
   DataSubType save_type = DataSubType::single;
+
+  // runtime noise sampling
+  bool sample_noise = false;
+
+  // runtime parameter bind
+  bool has_bind_params = false;
 };
 
 inline std::ostream &operator<<(std::ostream &s, const Op &op) {
@@ -317,7 +674,7 @@ inline std::ostream &operator<<(std::ostream &s, const Op &op) {
   }
   s << "],[";
   first = true;
-  for (reg_t reg : op.regs) {
+  for (const reg_t &reg : op.regs) {
     if (!first)
       s << ",";
     s << "[";
@@ -342,30 +699,35 @@ inline std::ostream &operator<<(std::ostream &s, const Op &op) {
 // Raise an exception if name string is empty
 inline void check_empty_name(const Op &op) {
   if (op.name.empty())
-    throw std::invalid_argument(
-        R"(Invalid qobj instruction ("name" is empty).)");
+    throw std::invalid_argument(R"(Invalid instruction ("name" is empty).)");
 }
 
 // Raise an exception if qubits list is empty
 inline void check_empty_qubits(const Op &op) {
   if (op.qubits.empty())
-    throw std::invalid_argument(R"(Invalid qobj ")" + op.name +
-                                R"(" instruction ("qubits" is empty).)");
+    throw std::invalid_argument(R"(Invalid operation ")" + op.name +
+                                R"(" ("qubits" is empty).)");
 }
 
 // Raise an exception if params is empty
 inline void check_empty_params(const Op &op) {
   if (op.params.empty())
-    throw std::invalid_argument(R"(Invalid qobj ")" + op.name +
-                                R"(" instruction ("params" is empty).)");
+    throw std::invalid_argument(R"(Invalid operation ")" + op.name +
+                                R"(" ("params" is empty).)");
+}
+
+// Raise an exception if qubits is more than expected
+inline void check_length_qubits(const Op &op, const size_t size) {
+  if (op.qubits.size() < size)
+    throw std::invalid_argument(R"(Invalid operation ")" + op.name +
+                                R"(" ("qubits" is incorrect length).)");
 }
 
 // Raise an exception if params is empty
 inline void check_length_params(const Op &op, const size_t size) {
-  if (op.params.size() != size)
-    throw std::invalid_argument(
-        R"(Invalid qobj ")" + op.name +
-        R"(" instruction ("params" is incorrect length).)");
+  if (op.params.size() < size)
+    throw std::invalid_argument(R"(Invalid operation ")" + op.name +
+                                R"(" ("params" is incorrect length).)");
 }
 
 // Raise an exception if qubits list contains duplications
@@ -373,8 +735,44 @@ inline void check_duplicate_qubits(const Op &op) {
   auto cpy = op.qubits;
   std::unique(cpy.begin(), cpy.end());
   if (cpy != op.qubits)
-    throw std::invalid_argument(R"(Invalid qobj ")" + op.name +
-                                R"(" instruction ("qubits" are not unique).)");
+    throw std::invalid_argument(R"(Invalid operation ")" + op.name +
+                                R"(" ("qubits" are not unique).)");
+}
+
+inline void check_gate_params(const Op &op) {
+  const stringmap_t<std::tuple<int_t, int_t>> param_tables({
+      {"u1", {1, 1}},      {"u2", {1, 2}},       {"u3", {1, 3}},
+      {"u", {1, 3}},       {"U", {1, 3}},        {"CX", {2, 0}},
+      {"cx", {2, 0}},      {"cz", {2, 0}},       {"cy", {2, 0}},
+      {"cp", {2, 1}},      {"cu1", {2, 1}},      {"cu2", {2, 2}},
+      {"cu3", {2, 3}},     {"swap", {2, 0}},     {"id", {0, 0}},
+      {"p", {1, 1}},       {"x", {1, 0}},        {"y", {1, 0}},
+      {"z", {1, 0}},       {"h", {1, 0}},        {"s", {1, 0}},
+      {"sdg", {1, 0}},     {"t", {1, 0}},        {"tdg", {1, 0}},
+      {"r", {1, 2}},       {"rx", {1, 1}},       {"ry", {1, 1}},
+      {"rz", {1, 1}},      {"rxx", {2, 1}},      {"ryy", {2, 1}},
+      {"rzz", {2, 1}},     {"rzx", {2, 1}},      {"ccx", {3, 0}},
+      {"ccz", {3, 0}},     {"cswap", {3, 0}},    {"mcx", {1, 0}},
+      {"mcy", {1, 0}},     {"mcz", {1, 0}},      {"mcu1", {1, 1}},
+      {"mcu2", {1, 2}},    {"mcu3", {1, 3}},     {"mcswap", {2, 0}},
+      {"mcphase", {1, 1}}, {"mcr", {1, 1}},      {"mcrx", {1, 1}},
+      {"mcry", {1, 1}},    {"mcrz", {1, 1}},     {"sx", {1, 0}},
+      {"sxdg", {1, 0}},    {"csx", {2, 0}},      {"mcsx", {1, 0}},
+      {"csxdg", {2, 0}},   {"mcsxdg", {1, 0}},   {"delay", {1, 0}},
+      {"pauli", {1, 0}},   {"mcx_gray", {1, 0}}, {"cu", {2, 4}},
+      {"mcu", {1, 4}},     {"mcp", {1, 1}},      {"ecr", {2, 0}},
+      {"crx", {1, 1}},     {"cry", {1, 1}},      {"crz", {1, 1}},
+  });
+
+  auto it = param_tables.find(op.name);
+  if (it == param_tables.end()) {
+    std::stringstream msg;
+    msg << "Invalid gate name :\"" << op.name << "\"." << std::endl;
+    throw std::invalid_argument(msg.str());
+  } else {
+    check_length_qubits(op, std::get<0>(it->second));
+    check_length_params(op, std::get<1>(it->second));
+  }
 }
 
 //------------------------------------------------------------------------------
@@ -392,7 +790,9 @@ inline Op make_initialize(const reg_t &qubits,
 }
 
 inline Op make_unitary(const reg_t &qubits, const cmatrix_t &mat,
-                       const int_t conditional = -1, std::string label = "") {
+                       const int_t conditional = -1,
+                       const std::shared_ptr<CExpr> &expr = nullptr,
+                       const std::string &label = "") {
   Op op;
   op.type = OpType::matrix;
   op.name = "unitary";
@@ -402,6 +802,7 @@ inline Op make_unitary(const reg_t &qubits, const cmatrix_t &mat,
     op.conditional = true;
     op.conditional_reg = conditional;
   }
+  op.expr = expr;
   if (label != "")
     op.string_params = {label};
   return op;
@@ -421,12 +822,18 @@ inline Op make_unitary(const reg_t &qubits, cmatrix_t &&mat,
 }
 
 inline Op make_diagonal(const reg_t &qubits, const cvector_t &vec,
-                        const std::string label = "") {
+                        const int_t conditional = -1,
+                        const std::string &label = "") {
   Op op;
   op.type = OpType::diagonal_matrix;
   op.name = "diagonal";
   op.qubits = qubits;
   op.params = vec;
+
+  if (conditional >= 0) {
+    op.conditional = true;
+    op.conditional_reg = conditional;
+  }
 
   if (label != "")
     op.string_params = {label};
@@ -435,12 +842,18 @@ inline Op make_diagonal(const reg_t &qubits, const cvector_t &vec,
 }
 
 inline Op make_diagonal(const reg_t &qubits, cvector_t &&vec,
-                        const std::string label = "") {
+                        const int_t conditional = -1,
+                        const std::string &label = "") {
   Op op;
   op.type = OpType::diagonal_matrix;
   op.name = "diagonal";
   op.qubits = qubits;
   op.params = std::move(vec);
+
+  if (conditional >= 0) {
+    op.conditional = true;
+    op.conditional_reg = conditional;
+  }
 
   if (label != "")
     op.string_params = {label};
@@ -449,7 +862,8 @@ inline Op make_diagonal(const reg_t &qubits, cvector_t &&vec,
 }
 
 inline Op make_superop(const reg_t &qubits, const cmatrix_t &mat,
-                       const int_t conditional = -1) {
+                       const int_t conditional = -1,
+                       const std::shared_ptr<CExpr> &expr = nullptr) {
   Op op;
   op.type = OpType::superop;
   op.name = "superop";
@@ -459,6 +873,7 @@ inline Op make_superop(const reg_t &qubits, const cmatrix_t &mat,
     op.conditional = true;
     op.conditional_reg = conditional;
   }
+  op.expr = expr;
   return op;
 }
 
@@ -473,7 +888,8 @@ inline Op make_superop(const reg_t &qubits, cmatrix_t &&mat) {
 }
 
 inline Op make_kraus(const reg_t &qubits, const std::vector<cmatrix_t> &mats,
-                     const int_t conditional = -1) {
+                     const int_t conditional = -1,
+                     const std::shared_ptr<CExpr> &expr = nullptr) {
   Op op;
   op.type = OpType::kraus;
   op.name = "kraus";
@@ -483,6 +899,7 @@ inline Op make_kraus(const reg_t &qubits, const std::vector<cmatrix_t> &mats,
     op.conditional = true;
     op.conditional_reg = conditional;
   }
+  op.expr = expr;
   return op;
 }
 
@@ -531,13 +948,13 @@ inline Op make_bfunc(const std::string &mask, const std::string &val,
   Utils::format_hex_inplace(op.string_params[0]);
   Utils::format_hex_inplace(op.string_params[1]);
 
-  const stringmap_t<RegComparison> comp_table({
-      {"==", RegComparison::Equal},
-      {"!=", RegComparison::NotEqual},
-      {"<", RegComparison::Less},
-      {"<=", RegComparison::LessEqual},
-      {">", RegComparison::Greater},
-      {">=", RegComparison::GreaterEqual},
+  const stringmap_t<BinaryOp> comp_table({
+      {"==", BinaryOp::Equal},
+      {"!=", BinaryOp::NotEqual},
+      {"<", BinaryOp::Less},
+      {"<=", BinaryOp::LessEqual},
+      {">", BinaryOp::Greater},
+      {">=", BinaryOp::GreaterEqual},
   });
 
   auto it = comp_table.find(relation);
@@ -547,7 +964,7 @@ inline Op make_bfunc(const std::string &mask, const std::string &val,
         << std::endl;
     throw std::invalid_argument(msg.str());
   } else {
-    op.bfunc = it->second;
+    op.binary_op = it->second;
   }
 
   return op;
@@ -556,7 +973,13 @@ inline Op make_bfunc(const std::string &mask, const std::string &val,
 Op make_gate(const std::string &name, const reg_t &qubits,
              const std::vector<complex_t> &params,
              const std::vector<std::string> &string_params,
-             const int_t conditional, const std::string &label) {
+             const int_t conditional, const std::shared_ptr<CExpr> &expr,
+             const std::string &label);
+Op make_gate(const std::string &name, const reg_t &qubits,
+             const std::vector<complex_t> &params,
+             const std::vector<std::string> &string_params,
+             const int_t conditional, const std::shared_ptr<CExpr> &expr,
+             const std::string &label) {
   Op op;
   op.type = OpType::gate;
   op.name = name;
@@ -569,6 +992,7 @@ Op make_gate(const std::string &name, const reg_t &qubits,
     op.string_params = {label};
   else
     op.string_params = {op.name};
+  op.expr = expr;
 
   if (conditional >= 0) {
     op.conditional = true;
@@ -611,18 +1035,36 @@ inline Op make_u3(uint_t qubit, T theta, T phi, T lam) {
   return op;
 }
 
-inline Op make_reset(const reg_t &qubits, uint_t state = 0) {
+inline Op make_reset(const reg_t &qubits, const int_t conditional) {
   Op op;
   op.type = OpType::reset;
   op.name = "reset";
   op.qubits = qubits;
+
+  if (conditional >= 0) {
+    op.conditional = true;
+    op.conditional_reg = conditional;
+  }
+
+  return op;
+}
+
+inline Op make_store(const reg_t &qubits, const reg_t &clbits,
+                     const std::shared_ptr<CExpr> expr) {
+  Op op;
+  op.type = OpType::store;
+  op.name = "store";
+  op.qubits = qubits;
+  op.registers = clbits;
+  op.expr = expr;
   return op;
 }
 
 inline Op make_multiplexer(const reg_t &qubits,
                            const std::vector<cmatrix_t> &mats,
                            const int_t conditional = -1,
-                           std::string label = "") {
+                           const std::shared_ptr<CExpr> &expr = nullptr,
+                           const std::string &label = "") {
 
   // Check matrices are N-qubit
   auto dim = mats[0].GetRows();
@@ -670,6 +1112,7 @@ inline Op make_multiplexer(const reg_t &qubits,
     op.conditional = true;
     op.conditional_reg = conditional;
   }
+  op.expr = expr;
 
   // Validate qubits are unique.
   check_empty_qubits(op);
@@ -741,9 +1184,9 @@ inline Op make_save_amplitudes(const reg_t &qubits, const std::string &name,
 }
 
 inline Op make_save_expval(const reg_t &qubits, const std::string &name,
-                           const std::vector<std::string> pauli_strings,
-                           const std::vector<double> coeff_reals,
-                           const std::vector<double> coeff_imags,
+                           const std::vector<std::string> &pauli_strings,
+                           const std::vector<double> &coeff_reals,
+                           const std::vector<double> &coeff_imags,
                            const std::string &snapshot_type,
                            const std::string &label) {
 
@@ -832,7 +1275,8 @@ inline Op make_set_clifford(const reg_t &qubits, const std::string &name,
 }
 
 inline Op make_jump(const reg_t &qubits, const std::vector<std::string> &params,
-                    const int_t conditional) {
+                    const int_t conditional,
+                    const std::shared_ptr<CExpr> &expr = nullptr) {
   Op op;
   op.type = OpType::jump;
   op.name = "jump";
@@ -846,6 +1290,7 @@ inline Op make_jump(const reg_t &qubits, const std::vector<std::string> &params,
     op.conditional = true;
     op.conditional_reg = conditional;
   }
+  op.expr = expr;
 
   return op;
 }
@@ -884,7 +1329,8 @@ inline Op make_measure(const reg_t &qubits, const reg_t &memory,
 }
 
 inline Op make_qerror_loc(const reg_t &qubits, const std::string &label,
-                          const int_t conditional = -1) {
+                          const int_t conditional = -1,
+                          const std::shared_ptr<CExpr> &expr = nullptr) {
   Op op;
   op.type = OpType::qerror_loc;
   op.name = label;
@@ -892,6 +1338,37 @@ inline Op make_qerror_loc(const reg_t &qubits, const std::string &label,
   if (conditional >= 0) {
     op.conditional = true;
     op.conditional_reg = conditional;
+  }
+  op.expr = expr;
+  return op;
+}
+
+// make new op by parameter binding
+inline Op bind_parameter(const Op &src, const uint_t iparam,
+                         const uint_t num_params) {
+  Op op;
+  op.type = src.type;
+  op.name = src.name;
+  op.qubits = src.qubits;
+  op.regs = src.regs;
+  op.int_params = src.int_params;
+  op.string_params = src.string_params;
+  op.conditional = src.conditional;
+  op.conditional_reg = src.conditional_reg;
+  op.binary_op = src.binary_op;
+  op.expr = src.expr;
+  op.has_bind_params = false;
+
+  if (src.params.size() > 0) {
+    uint_t stride = src.params.size() / num_params;
+    op.params.resize(stride);
+    for (uint_t i = 0; i < stride; i++)
+      op.params[i] = src.params[iparam * stride + i];
+  } else if (src.mats.size() > 0) {
+    uint_t stride = src.mats.size() / num_params;
+    op.mats.resize(stride);
+    for (uint_t i = 0; i < stride; i++)
+      op.mats[i] = src.mats[iparam * stride + i];
   }
   return op;
 }
@@ -1100,6 +1577,7 @@ json_t op_to_json(const Op &op) {
   return ret;
 }
 
+void to_json(json_t &js, const OpType &type);
 void to_json(json_t &js, const OpType &type) {
   std::stringstream ss;
   ss << type;
@@ -1155,12 +1633,8 @@ Op input_to_op_gate(const inputdata_t &input) {
   check_empty_name(op);
   check_empty_qubits(op);
   check_duplicate_qubits(op);
-  if (op.name == "u1")
-    check_length_params(op, 1);
-  else if (op.name == "u2")
-    check_length_params(op, 2);
-  else if (op.name == "u3")
-    check_length_params(op, 3);
+  check_gate_params(op);
+
   return op;
 }
 
@@ -1301,23 +1775,23 @@ Op input_to_op_bfunc(const inputdata_t &input) {
   Utils::format_hex_inplace(op.string_params[0]);
   Utils::format_hex_inplace(op.string_params[1]);
 
-  const stringmap_t<RegComparison> comp_table({
-      {"==", RegComparison::Equal},
-      {"!=", RegComparison::NotEqual},
-      {"<", RegComparison::Less},
-      {"<=", RegComparison::LessEqual},
-      {">", RegComparison::Greater},
-      {">=", RegComparison::GreaterEqual},
+  const stringmap_t<BinaryOp> comp_table({
+      {"==", BinaryOp::Equal},
+      {"!=", BinaryOp::NotEqual},
+      {"<", BinaryOp::Less},
+      {"<=", BinaryOp::LessEqual},
+      {">", BinaryOp::Greater},
+      {">=", BinaryOp::GreaterEqual},
   });
 
   auto it = comp_table.find(relation);
   if (it == comp_table.end()) {
     std::stringstream msg;
-    msg << "Invalid bfunc relation string :\"" << it->first << "\"."
+    msg << "Invalid bfunc relation string :\"" << relation << "\"."
         << std::endl;
     throw std::invalid_argument(msg.str());
   } else {
-    op.bfunc = it->second;
+    op.binary_op = it->second;
   }
 
   // Conditional
@@ -1431,7 +1905,7 @@ Op input_to_op_multiplexer(const inputdata_t &input) {
   Parser<inputdata_t>::get_value(mats, "params", input);
   Parser<inputdata_t>::get_value(label, "label", input);
   // Construct op
-  auto op = make_multiplexer(qubits, mats, -1, label);
+  auto op = make_multiplexer(qubits, mats, -1, nullptr, label);
   // Conditional
   add_conditional(Allowed::Yes, op, input);
   return op;
@@ -1586,8 +2060,8 @@ Op input_to_op_save_expval(const inputdata_t &input, bool variance) {
   }
 
   // Check edge case of all coefficients being empty
-  // In this case the operator had all coefficients zero, or sufficiently close
-  // to zero that they were all truncated.
+  // In this case the operator had all coefficients zero, or sufficiently
+  // close to zero that they were all truncated.
   if (op.expval_params.empty()) {
     std::string pauli(op.qubits.size(), 'I');
     op.expval_params.emplace_back(pauli, 0., 0.);

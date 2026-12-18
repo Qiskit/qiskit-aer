@@ -21,29 +21,44 @@ import numpy as np
 from qiskit_aer.backends import AerSimulator
 from qiskit_aer.noise import NoiseModel
 from qiskit_aer.noise.device.models import _excited_population
-from qiskit_aer.noise.errors import QuantumError
+from qiskit_aer.noise.errors import QuantumError, PauliError, PauliLindbladError
 from qiskit_aer.noise.errors.standard_errors import amplitude_damping_error
+from qiskit_aer.noise.errors.standard_errors import depolarizing_error
 from qiskit_aer.noise.errors.standard_errors import kraus_error
 from qiskit_aer.noise.errors.standard_errors import pauli_error
 from qiskit_aer.noise.errors.standard_errors import reset_error
 from qiskit_aer.noise.errors.standard_errors import thermal_relaxation_error
 from qiskit_aer.utils.noise_transformation import transform_noise_model
 
+import qiskit
 from qiskit.circuit import QuantumRegister, ClassicalRegister, QuantumCircuit
-from qiskit.circuit.library.generalized_gates import PauliGate
+from qiskit.circuit.library import Initialize
 from qiskit.circuit.library.standard_gates import IGate, XGate
+from qiskit.circuit.library.generalized_gates import PauliGate
 from qiskit.compiler import transpile
-from qiskit.providers import QubitProperties
-from qiskit.providers.fake_provider import (
-    FakeBackend,
-    FakeAlmaden,
-    FakeLagos,
-    FakeSingapore,
-    FakeMumbai,
-    FakeKolkata,
-    FakeBackendV2,
-    FakeLagosV2,
-)
+from qiskit.quantum_info import DensityMatrix, Kraus
+from qiskit.transpiler import CouplingMap, Target
+from qiskit.providers import QubitProperties, BackendV2, Options
+
+if qiskit.__version__.startswith("0."):
+    from qiskit.providers.fake_provider import (
+        FakeLagosV2,
+    )
+
+    def fake_7q_v2():
+        """Generate a dummy 7q V2 backend."""
+        return FakeLagosV2()
+
+else:
+    from qiskit.providers.fake_provider import (
+        GenericBackendV2,
+    )
+
+    def fake_7q_v2():
+        """Generate a dummy 7q V2 backend."""
+        return GenericBackendV2(num_qubits=7, coupling_map=CouplingMap.from_ring(7), seed=0)
+
+
 from test.terra.common import QiskitAerTestCase
 
 
@@ -59,7 +74,7 @@ class TestNoiseModel(QiskitAerTestCase):
         for _ in range(30):
             # Add noisy identities
             circuit.barrier(qr)
-            circuit.i(qr)
+            circuit.id(qr)
         circuit.barrier(qr)
         circuit.measure(qr, cr)
         shots = 4000
@@ -74,6 +89,58 @@ class TestNoiseModel(QiskitAerTestCase):
         result = backend.run(circuit, shots=shots, noise_model=noise_model).result()
         self.assertSuccess(result)
         self.compare_counts(result, [circuit], [target], delta=0.05 * shots)
+
+    def test_kraus_method_with_degenerate_choi_matrix(self):
+        """Test Kraus conversion of an error whose Choi matrix has degenerate eigenvalues"""
+        depolarizing = depolarizing_error(0.1, 3)
+        damping = amplitude_damping_error(0.1)
+        noise_model = NoiseModel()
+        noise_model.add_all_qubit_quantum_error(depolarizing, ["ccx"])
+        noise_model.add_all_qubit_quantum_error(damping, ["x"])
+        target_circuit = QuantumCircuit(3)
+        target_circuit.x(0)
+        target_circuit.append(Kraus(damping), [0])
+        target_circuit.ccx(0, 1, 2)
+        target_circuit.append(Kraus(depolarizing), [0, 1, 2])
+        target = DensityMatrix(target_circuit).probabilities_dict()
+        circuit = QuantumCircuit(3)
+        circuit.x(0)
+        circuit.ccx(0, 1, 2)
+        circuit.measure_all()
+        shots = 2000
+        for threads in (1, 2):
+            with self.subTest(max_parallel_threads=threads):
+                backend = AerSimulator(method="statevector", max_parallel_threads=threads)
+                result = backend.run(
+                    circuit, shots=shots, noise_model=noise_model, seed_simulator=2455
+                ).result()
+                self.assertSuccess(result)
+                probs = {key: val / shots for key, val in result.get_counts().items()}
+                self.assertDictAlmostEqual(target, probs, delta=0.05)
+
+    def test_noise_conversion_reports_error(self):
+        """Test that an error raised in the conversion of a quantum error is reported"""
+        # The superoperator conversion does not support initialize.
+        initialize = QuantumCircuit(1)
+        initialize.append(Initialize([1, 0]), [0])
+        noise_model = NoiseModel()
+        noise_model.add_quantum_error(
+            QuantumError([(initialize, 0.5), (QuantumCircuit(1), 0.5)]), "x", [0]
+        )
+        # More than 10 quantum errors make the conversion run in parallel.
+        for qubit in range(1, 12):
+            noise_model.add_quantum_error(amplitude_damping_error(0.01 * qubit), "x", [qubit])
+        circuit = QuantumCircuit(1)
+        circuit.x(0)
+        circuit.measure_all()
+        # The statevector method converts the errors to Kraus operators and the
+        # density_matrix method converts them to superoperators.
+        for method in ("statevector", "density_matrix"):
+            for threads in (1, 2):
+                with self.subTest(method=method, max_parallel_threads=threads):
+                    backend = AerSimulator(method=method, max_parallel_threads=threads)
+                    with self.assertRaisesRegex(ValueError, "invalid instruction 'initialize'"):
+                        backend.run(circuit, noise_model=noise_model).result()
 
     def test_noise_model_basis_gates(self):
         """Test noise model basis_gates"""
@@ -197,62 +264,13 @@ class TestNoiseModel(QiskitAerTestCase):
         model2 = NoiseModel(basis_gates=["u3", "cx"])
         model2.add_all_qubit_quantum_error(error, ["u3"], False)
 
-    def test_noise_model_from_backend_singapore(self):
-        circ = QuantumCircuit(2)
-        circ.x(0)
-        circ.x(1)
-        circ.measure_all()
-
-        backend = FakeSingapore()
-        noise_model = NoiseModel.from_backend(backend)
-        circ = transpile(circ, backend, optimization_level=0)
-        result = AerSimulator().run(circ, noise_model=noise_model).result()
-        self.assertTrue(result.success)
-
-    def test_noise_model_from_backend_almaden(self):
-        circ = QuantumCircuit(2)
-        circ.x(0)
-        circ.x(1)
-        circ.measure_all()
-
-        backend = FakeAlmaden()
-        noise_model = NoiseModel.from_backend(backend)
-        circ = transpile(circ, backend, optimization_level=0)
-        result = AerSimulator().run(circ, noise_model=noise_model).result()
-        self.assertTrue(result.success)
-
-    def test_noise_model_from_mumbai(self):
-        circ = QuantumCircuit(2)
-        circ.x(0)
-        circ.x(1)
-        circ.measure_all()
-
-        backend = FakeMumbai()
-        noise_model = NoiseModel.from_backend(backend)
-        circ = transpile(circ, backend, optimization_level=0)
-        result = AerSimulator().run(circ, noise_model=noise_model).result()
-        self.assertTrue(result.success)
-
     def test_noise_model_from_backend_v2(self):
-        circ = QuantumCircuit(2)
-        circ.x(0)
-        circ.x(1)
-        circ.measure_all()
-
-        backend = FakeBackendV2()
-        noise_model = NoiseModel.from_backend(backend)
-        self.assertEqual([0, 1], noise_model.noise_qubits)
-        circ = transpile(circ, backend, optimization_level=0)
-        result = AerSimulator().run(circ, noise_model=noise_model).result()
-        self.assertTrue(result.success)
-
-    def test_noise_model_from_lagos_v2(self):
         circ = QuantumCircuit(2)
         circ.x(0)
         circ.cx(0, 1)
         circ.measure_all()
 
-        backend = FakeLagosV2()
+        backend = fake_7q_v2()
         noise_model = NoiseModel.from_backend(backend)
         self.assertEqual([0, 1, 2, 3, 4, 5, 6], noise_model.noise_qubits)
         circ = transpile(circ, backend, optimization_level=0)
@@ -262,7 +280,7 @@ class TestNoiseModel(QiskitAerTestCase):
     def test_noise_model_from_backend_v2_with_non_operational_qubits(self):
         """Test if possible to create a noise model from backend with non-operational qubits.
         See issues #1779 and #1815 for the details."""
-        backend = FakeLagosV2()
+        backend = fake_7q_v2()
         # tweak target to have non-operational qubits
         faulty_qubits = [0, 1]
         for qubit in faulty_qubits:
@@ -278,88 +296,34 @@ class TestNoiseModel(QiskitAerTestCase):
         result = AerSimulator().run(circ, noise_model=noise_model).result()
         self.assertTrue(result.success)
 
-    def test_noise_model_from_invalid_t2_backend(self):
-        """Test if silently truncate invalid T2 values when creating a noise model from backend"""
-        from qiskit.providers.models.backendproperties import BackendProperties, Gate, Nduv
-        import datetime
-
-        t1_ns, invalid_t2_ns = 75_1000, 200_1000
-        u3_time_ns = 320
-        frequency = 4919.96800692
-
-        class InvalidT2Fake1Q(FakeBackend):
-            def __init__(self):
-                mock_time = datetime.datetime.now()
-                dt = 1.3333
-                configuration = BackendProperties(
-                    backend_name="invalid_t2",
-                    backend_version="0.0.0",
-                    num_qubits=1,
-                    basis_gates=["u3"],
-                    qubits=[
-                        [
-                            Nduv(date=mock_time, name="T1", unit="µs", value=t1_ns / 1000),
-                            Nduv(date=mock_time, name="T2", unit="µs", value=invalid_t2_ns / 1000),
-                            Nduv(date=mock_time, name="frequency", unit="MHz", value=frequency),
-                        ],
-                    ],
-                    gates=[
-                        Gate(
-                            gate="u3",
-                            name="u3_0",
-                            qubits=[0],
-                            parameters=[
-                                Nduv(date=mock_time, name="gate_error", unit="", value=0.001),
-                                Nduv(
-                                    date=mock_time, name="gate_length", unit="ns", value=u3_time_ns
-                                ),
-                            ],
-                        ),
-                    ],
-                    last_update_date=mock_time,
-                    general=[],
-                )
-                super().__init__(configuration)
-
-            def defaults(self):
-                """defaults == configuration"""
-                return self._configuration
-
-            def properties(self):
-                """properties == configuration"""
-                return self._configuration
-
-        backend = InvalidT2Fake1Q()
-        noise_model = NoiseModel.from_backend(backend, gate_error=False)
-        expected = thermal_relaxation_error(
-            t1=t1_ns,
-            t2=2 * t1_ns,
-            time=u3_time_ns,
-            excited_state_population=_excited_population(frequency, temperature=0),
-        )
-        self.assertEqual(expected, noise_model._local_quantum_errors["u3"][(0,)])
-
     def test_create_noise_model_without_user_warnings(self):
         """Test if never issue user warnings when creating a noise model from backend.
         See issue#1631 for the details."""
-        # FakeKolkata has a qubit with T_2 > 2 * T_1
+
+        class BadlyCalibratedBackendV2(BackendV2):
+            """A backend with `t2 > 2*t1` due to awkward calibration statistics."""
+
+            @property
+            def target(self):
+                return Target(
+                    num_qubits=1, qubit_properties=[QubitProperties(t1=1.2e-3, t2=2.5e-3)]
+                )
+
+            @property
+            def max_circuits(self):
+                return None
+
+            @classmethod
+            def _default_options(cls):
+                return Options()
+
+            def run(self, run_input, **options):
+                raise NotImplementedError
+
         with warnings.catch_warnings(record=True) as warns:
-            NoiseModel.from_backend(FakeKolkata())
+            NoiseModel.from_backend(BadlyCalibratedBackendV2())
             user_warnings = [w for w in warns if issubclass(w.category, UserWarning)]
             self.assertEqual(len(user_warnings), 0)
-
-    def test_noise_model_from_backend_properties(self):
-        circ = QuantumCircuit(2)
-        circ.x(0)
-        circ.x(1)
-        circ.measure_all()
-
-        backend = FakeAlmaden()
-        backend_propeties = backend.properties()
-        noise_model = NoiseModel.from_backend_properties(backend_propeties)
-        circ = transpile(circ, backend, optimization_level=0)
-        result = AerSimulator().run(circ, noise_model=noise_model).result()
-        self.assertTrue(result.success)
 
     def test_transform_noise(self):
         org_error = reset_error(0.2)
@@ -388,7 +352,7 @@ class TestNoiseModel(QiskitAerTestCase):
         circ.cx(0, 1)
         circ.measure_all()
 
-        backend = FakeLagos()
+        backend = fake_7q_v2()
         noise_model = NoiseModel.from_backend(backend)
 
         qc = transpile(circ, backend, scheduling_method="alap")
@@ -405,6 +369,109 @@ class TestNoiseModel(QiskitAerTestCase):
         qc = transpile(circ, backend)
         result = AerSimulator().run(qc, noise_model=noise_model).result()
         self.assertTrue(result.success)
+
+    def test_pauli_error_equiv(self):
+        circ = QuantumCircuit(2)
+        circ.h(0)
+        circ.cx(0, 1)
+        circ.measure_all()
+
+        perr1 = PauliError(["I", "X"], [0.9, 0.1])
+        perr2 = PauliError(["II", "XX"], [0.9, 0.1])
+
+        noise_model1 = NoiseModel()
+        noise_model1.add_all_qubit_quantum_error(perr1, ["h"])
+        noise_model1.add_all_qubit_quantum_error(perr2, ["cx"])
+
+        noise_model2 = NoiseModel()
+        noise_model2.add_all_qubit_quantum_error(perr1.to_quantum_error(), ["h"])
+        noise_model2.add_all_qubit_quantum_error(perr2.to_quantum_error(), ["cx"])
+
+        seed = 1234
+        result1 = (
+            AerSimulator()
+            .run(circ, shots=5000, noise_model=noise_model1, seed_simulator=seed)
+            .result()
+        )
+        result2 = (
+            AerSimulator()
+            .run(circ, shots=5000, noise_model=noise_model2, seed_simulator=seed)
+            .result()
+        )
+        self.assertTrue(result1.success)
+        self.assertTrue(result2.success)
+        self.assertEqual(result1.get_counts(), result2.get_counts())
+
+    def test_pauli_lindblad_error_sampling(self):
+        num_qubits = 100
+        rate = 0.1
+        plerr = PauliLindbladError([num_qubits * "X"], [rate])
+        prob_err = 0.5 - 0.5 * np.exp(-2 * rate)
+
+        circ = QuantumCircuit(num_qubits)
+        circ.append(plerr, range(num_qubits))
+        circ.measure_all()
+
+        shots = 10000
+        backend = AerSimulator(method="stabilizer", seed_simulator=123)
+        result = backend.run(circ, shots=shots).result()
+        counts = result.get_counts()
+        self.assertEqual(len(counts), 2)
+        self.assertEqual(sum(counts.values()), shots)
+        self.assertIn(num_qubits * "0", counts)
+        self.assertIn(num_qubits * "1", counts)
+        np.testing.assert_allclose(counts[num_qubits * "1"] / shots, prob_err, atol=1e-3)
+
+    def test_pauli_lindblad_error_equiv(self):
+        circ = QuantumCircuit(2)
+        circ.h(0)
+        circ.cx(0, 1)
+        circ.measure_all()
+
+        perr1 = PauliLindbladError(["X", "Y", "Z"], [0.1, 0.2, 0.3])
+        perr2 = PauliLindbladError(["XX", "YY", "ZZ"], [0.1, 0.2, 0.3])
+
+        noise_model1 = NoiseModel()
+        noise_model1.add_all_qubit_quantum_error(perr1, ["h"])
+        noise_model1.add_all_qubit_quantum_error(perr2, ["cx"])
+
+        noise_model2 = NoiseModel()
+        noise_model2.add_all_qubit_quantum_error(perr1.to_quantum_error(), ["h"])
+        noise_model2.add_all_qubit_quantum_error(perr2.to_quantum_error(), ["cx"])
+
+        seed = 1234
+        result1 = (
+            AerSimulator()
+            .run(circ, shots=5000, noise_model=noise_model1, seed_simulator=seed)
+            .result()
+        )
+        result2 = (
+            AerSimulator()
+            .run(circ, shots=5000, noise_model=noise_model2, seed_simulator=seed)
+            .result()
+        )
+        self.assertTrue(result1.success)
+        self.assertTrue(result2.success)
+        self.assertEqual(result1.get_counts(), result2.get_counts())
+
+    def test_pauli_lindblad_error_sampling_equiv(self):
+        plerr = PauliLindbladError(["IX", "XI"], [0.5, 0.1])
+        circ1 = QuantumCircuit(2)
+        circ1.append(plerr, range(2))
+        circ1.measure_all()
+
+        circ2 = QuantumCircuit(2)
+        circ2.append(plerr.to_quantum_error(), range(2))
+        circ2.measure_all()
+
+        shots = 100000
+        backend = AerSimulator(seed_simulator=123)
+        result = backend.run([circ1, circ2], shots=shots).result()
+        counts1 = result.get_counts(0)
+        counts2 = result.get_counts(1)
+        probs1 = [counts1.get(i, 0) / shots for i in ["00", "01", "10", "11"]]
+        probs2 = [counts2.get(i, 0) / shots for i in ["00", "01", "10", "11"]]
+        np.testing.assert_allclose(probs1, probs2, atol=5e-2)
 
     def test_from_dict(self):
         noise_ops_1q = [((IGate(), [0]), 0.9), ((XGate(), [0]), 0.1)]
