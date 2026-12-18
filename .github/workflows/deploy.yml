@@ -48,7 +48,7 @@ jobs:
         with:
           python-version: '3.13'
       - name: Install Deps
-        run: pip install -U scikit-build wheel
+        run: pip install -U 'scikit-build<1.0' wheel
       - name: Build Artifacts
         run: |
           python setup.py sdist
