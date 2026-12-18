@@ -14,6 +14,7 @@
 """
 Aer simulator backend utils
 """
+
 import os
 from math import log2
 
@@ -219,6 +220,12 @@ BASIS_GATES = {
             "pauli",
             "ecr",
             "rz",
+            "rx",
+            "ry",
+            "rzz",
+            "rxx",
+            "ryy",
+            "rzx",
             "store",
         ]
     ),
@@ -246,6 +253,12 @@ BASIS_GATES = {
             "pauli",
             "ecr",
             "rz",
+            "rx",
+            "ry",
+            "rzz",
+            "rxx",
+            "ryy",
+            "rzx",
             "store",
         ]
     ),
