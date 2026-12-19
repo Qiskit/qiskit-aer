@@ -96,7 +96,7 @@ setup(
     url="https://github.com/Qiskit/qiskit-aer",
     author="AER Development Team",
     author_email="qiskit@us.ibm.com",
-    license="Apache-2.0",
+    license_expression="Apache-2.0",
     classifiers=classifiers,
     python_requires=">=3.11",
     install_requires=requirements,
