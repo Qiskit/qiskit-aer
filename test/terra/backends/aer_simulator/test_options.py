@@ -9,6 +9,7 @@
 # Any modifications or derivative works of this code must retain this
 # copyright notice, and modified files need to carry a notice indicating
 # that they have been altered from the originals.
+# Modified to cover target GPU selection.
 """
 AerSimulator options tests
 """
@@ -25,6 +26,7 @@ from qiskit.quantum_info import state_fidelity
 from qiskit.providers.fake_provider import GenericBackendV2
 
 from qiskit_aer import AerSimulator
+from qiskit_aer.backends.aer_compiler import generate_aer_config
 
 import re
 
@@ -137,6 +139,22 @@ class TestOptions(SimulatorTestCase):
         # device = 'GPU_cuStateVec' when cuStateVec is enabled
         # so check if 'GPU' is included in value from result
         self.assertTrue((value in device))
+
+    def test_target_gpus_option(self):
+        """Forward selected GPU IDs without requiring a GPU for this test."""
+        backend = self.backend(target_gpus=[0])
+        circuits = [QuantumCircuit(1)]
+        config = generate_aer_config(circuits, backend.options)
+        self.assertEqual(config.target_gpus, [0])
+
+        backend.set_options(target_gpus=[1, 0])
+        config = generate_aer_config(circuits, backend.options)
+        self.assertEqual(config.target_gpus, [1, 0])
+
+        backend.set_options(target_gpus=None)
+        self.assertIsNone(backend.options.target_gpus)
+        config = generate_aer_config(circuits, backend.options)
+        self.assertEqual(config.target_gpus, [])
 
     @data(
         "automatic",

@@ -1,0 +1,6 @@
+---
+fixes:
+  - |
+    Fixed :class:`~qiskit_aer.AerSimulator` rejecting the documented
+    ``target_gpus`` option in the constructor and in ``set_options``.
+    Users can now specify a list of GPU IDs in either place.

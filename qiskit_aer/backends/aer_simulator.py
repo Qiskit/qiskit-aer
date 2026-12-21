@@ -9,6 +9,7 @@
 # Any modifications or derivative works of this code must retain this
 # copyright notice, and modified files need to carry a notice indicating
 # that they have been altered from the originals.
+# Modified to register the documented target_gpus option.
 """
 Aer qasm simulator backend.
 """
@@ -169,10 +170,8 @@ class AerSimulator(AerBackend):
     If AerSimulator is built with cuStateVec support, cuStateVec APIs are enabled
     by setting ``cuStateVec_enable=True``.
 
-    * ``target_gpus`` (list): List of GPU's IDs starting from 0 sets
-      the target GPUs used for the simulation.
-      If this option is not specified, all the available GPUs are used for
-      chunks/shots distribution.
+    * ``target_gpus`` (list): Zero-based IDs of the GPUs to use for simulation.
+      The default (``None``) distributes chunks or shots across all available GPUs.
 
     **Additional Backend Options**
 
@@ -784,6 +783,7 @@ class AerSimulator(AerBackend):
             seed_simulator=None,
             # cuStateVec (cuQuantum) option
             cuStateVec_enable=False,
+            target_gpus=None,
             # cache blocking for multi-GPUs/MPI options
             blocking_qubits=None,
             blocking_enable=False,
