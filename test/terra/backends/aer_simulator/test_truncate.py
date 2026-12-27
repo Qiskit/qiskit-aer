@@ -147,6 +147,56 @@ class TestTruncateQubits(SimulatorTestCase):
         self.assertEqual(metadata["num_qubits"], 4)
         self.assertEqual(metadata["active_input_qubits"], [2, 3, 5, 6])
 
+    def create_circuit_with_conditional_block(self, measured, truncated):
+        """Return a circuit with a conditional block on a qubit that is not measured."""
+        circuit = QuantumCircuit(2, 2)
+        circuit.x(measured)
+        circuit.measure(measured, 0)
+        with circuit.if_test((circuit.clbits[0], True)):
+            circuit.x(truncated)
+        circuit.x(measured)
+        circuit.measure(measured, 1)
+        return circuit
+
+    @supported_methods(
+        ["automatic", "statevector", "density_matrix", "matrix_product_state", "stabilizer"]
+    )
+    def test_truncate_conditional_block(self, method, device):
+        """Test truncation of a qubit that only a conditional block acts on."""
+        backend = self.backend(method=method, device=device)
+        for measured, truncated in ((0, 1), (1, 0)):
+            with self.subTest(truncated=truncated):
+                circuit = self.create_circuit_with_conditional_block(measured, truncated)
+                result = backend.run(circuit, shots=100).result()
+                self.assertSuccess(result)
+                self.assertEqual(result.get_counts(), {"01": 100})
+                metadata = result.results[0].metadata
+                self.assertEqual(metadata["active_input_qubits"], [measured])
+
+    def test_truncate_conditional_block_with_measure(self):
+        """Test truncation when a conditional block also measures another qubit."""
+        circuit = QuantumCircuit(3, 3)
+        circuit.x(2)
+        circuit.measure(2, 0)
+        with circuit.if_test((circuit.clbits[0], True)):
+            circuit.x([0, 1])
+            circuit.measure(1, 1)
+        circuit.x(2)
+        circuit.measure(2, 2)
+        result = self.backend().run(circuit, shots=100).result()
+        self.assertSuccess(result)
+        self.assertEqual(result.get_counts(), {"011": 100})
+
+    def test_truncate_conditional_block_unsupported_method(self):
+        """Test that a method without control flow rejects a truncated conditional block."""
+        backend = self.backend(method="extended_stabilizer")
+        for measured, truncated in ((0, 1), (1, 0)):
+            with self.subTest(truncated=truncated):
+                circuit = self.create_circuit_with_conditional_block(measured, truncated)
+                result = backend.run(circuit, shots=100).result()
+                self.assertFalse(result.success)
+                self.assertIn("invalid instructions", result.status)
+
     def test_delay_measure(self):
         """Test truncation delays measure for measure sampling"""
         backend = self.backend()

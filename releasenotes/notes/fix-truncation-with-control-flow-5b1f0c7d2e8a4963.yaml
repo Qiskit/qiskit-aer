@@ -1,0 +1,8 @@
+---
+fixes:
+  - |
+    Fixed the simulation of circuits in which a control-flow operation, such as an
+    ``if_test`` block, acts on a qubit that no result depends on. Qubit truncation
+    removed the qubit but kept the jumps and marks of the operation. The simulation
+    then failed with ``Failed to load circuits``, or ended the process if the
+    simulation method does not support control flow.
