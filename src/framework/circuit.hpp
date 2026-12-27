@@ -597,10 +597,14 @@ void Circuit::set_params(bool truncation) {
     head_end = last_ancestor_pos + 1;
   }
   for (size_t pos = 0; pos < head_end; ++pos) {
-    if (ops_to_remove && !ancestor[pos] && ops[pos].type != OpType::mark &&
-        ops[pos].type != OpType::jump && ops[pos].type != OpType::store) {
-      // Skip if not ancestor
-      continue;
+    if (ops_to_remove && !ancestor[pos]) {
+      if (ops[pos].type != OpType::mark && ops[pos].type != OpType::jump &&
+          ops[pos].type != OpType::store) {
+        // Skip if not ancestor
+        continue;
+      }
+      // The method must support the control flow that is kept
+      opset_.insert(ops[pos]);
     }
     if (remapped_qubits) {
       remap_qubits(ops[pos]);
@@ -704,8 +708,13 @@ void Circuit::remap_qubits(Op &op) const {
       op.qubits[i] = i;
     }
   } else {
+    // Jumps and marks are kept even if they span truncated qubits
+    const bool is_control_flow =
+        op.type == OpType::jump || op.type == OpType::mark;
     reg_t new_qubits;
     for (auto &qubit : op.qubits) {
+      if (is_control_flow && qubitmap_.find(qubit) == qubitmap_.end())
+        continue;
       new_qubits.push_back(qubitmap_.at(qubit));
     }
     op.qubits = std::move(new_qubits);
