@@ -1,0 +1,6 @@
+---
+fixes:
+  - |
+    Fixed partial initialization with the matrix product state method
+    measuring a different qubit after internal reordering or breaking
+    a bond between entangled spectator qubits.

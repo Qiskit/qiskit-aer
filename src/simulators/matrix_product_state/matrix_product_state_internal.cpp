@@ -1537,10 +1537,6 @@ reg_t MPS::apply_measure_internal(const reg_t &qubits, const rvector_t &rands) {
   // and continue the propagation to the right.
   // In both cases, we propagate the effect all the way to the left, because
   // no more qubits will be measured on the left
-  reg_t qubits_to_update;
-  uint_t size = qubits.size();
-  reg_t outcome_vector(size);
-
   // We sort 'qubits' according to `ordering_.order_`.
   // This means the qubits will be measured in the order they appear in the MPS
   // structure. This allows more efficient propagation of values between qubits.
@@ -1548,21 +1544,20 @@ reg_t MPS::apply_measure_internal(const reg_t &qubits, const rvector_t &rands) {
   reg_t sub_ordering(qubits.size());
   reg_t sorted_qubits = sort_qubits_by_ordering(qubits, sub_ordering);
 
-  uint_t next_measured_qubit = num_qubits_ - 1;
-  for (uint_t i = 0; i < size; i++) {
-    if (i < size - 1) {
-      next_measured_qubit = sorted_qubits[i + 1];
-    } else {
-      next_measured_qubit = num_qubits_ - 1;
-    }
-    outcome_vector[i] = apply_measure_internal_single_qubit(
-        sorted_qubits[i], rands[i], next_measured_qubit);
+  return sort_measured_values(measure_sorted_positions(sorted_qubits, rands),
+                              sub_ordering);
+}
+
+reg_t MPS::measure_sorted_positions(const reg_t &positions,
+                                    const rvector_t &rands) {
+  reg_t outcomes(positions.size());
+  for (uint_t i = 0; i < positions.size(); ++i) {
+    const auto next =
+        i + 1 < positions.size() ? positions[i + 1] : num_qubits_ - 1;
+    outcomes[i] =
+        apply_measure_internal_single_qubit(positions[i], rands[i], next);
   }
-  reg_t sorted_outcome_vector;
-  // The values in outcome_vector are sorted to suit qubit ordering of
-  // 0,1,2,...,n, because that is the ordering expected by the Aer simulator.
-  sorted_outcome_vector = sort_measured_values(outcome_vector, sub_ordering);
-  return sorted_outcome_vector;
+  return outcomes;
 }
 
 uint_t MPS::apply_measure_internal_single_qubit(uint_t qubit, const double rnd,
@@ -1894,6 +1889,16 @@ void MPS::initialize_component_internal(const reg_t &qubits,
   // Note that new_qubits are sorted by default, since they are new qubits
   // Therefore we don't need to sort before reset_internal
   reset_internal(new_qubits, rng);
+  // Entangled spectators may still share a bond through the reset block.
+  // Move it to an edge before replacing its tensors in that case.
+  if ((first > 0 && lambda_reg_[first - 1].size() > 1) ||
+      (last + 1 < num_qubits_ && lambda_reg_[last].size() > 1)) {
+    for (uint_t i = 0; i < num_qubits; ++i) {
+      change_position(first + i, i);
+    }
+    first = 0;
+    last = num_qubits - 1;
+  }
   MPS qubits_mps;
   qubits_mps.initialize_from_matrix(num_qubits, mat);
   for (uint_t i = first; i <= last; i++) {
@@ -1916,11 +1921,12 @@ void MPS::reset_internal(const reg_t &qubits, RngEngine &rng) {
   for (uint_t i = 0; i < qubits.size(); ++i)
     rands.push_back(rng.rand(0., 1.));
 
-  // note that qubits should be sorted by the caller to this method
-  // Simulate unobserved measurement
-  reg_t outcome_vector = apply_measure_internal(qubits, rands);
-  // Apply update to reset state
-  measure_reset_update_internal(qubits, outcome_vector);
+  // Reset receives chain positions, not logical labels. Keep the outcomes
+  // in the same order as the positions when applying the conditional X.
+  reg_t positions = qubits;
+  std::sort(positions.begin(), positions.end());
+  measure_reset_update_internal(positions,
+                                measure_sorted_positions(positions, rands));
 }
 
 void MPS::measure_reset_update_internal(const reg_t &qubits,
