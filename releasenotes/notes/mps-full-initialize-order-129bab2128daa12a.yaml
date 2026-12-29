@@ -1,0 +1,6 @@
+---
+fixes:
+  - |
+    Fixed full-register initialization with the matrix product state
+    method permuting amplitudes according to a previous internal qubit
+    ordering.
