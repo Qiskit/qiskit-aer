@@ -259,6 +259,26 @@ class TestOptions(SimulatorTestCase):
         # result, because that could mean there was actually no approximation
         self.assertLessEqual(state_fidelity(sv_left, sv_approx), 0.999)
 
+    def test_mps_required_memory_respects_max_bond_dimension(self):
+        """Test MPS required_memory_mb respects matrix_product_state_max_bond_dimension."""
+        qc = QuantumCircuit(40)
+        for _ in range(12):
+            for i in range(39):
+                qc.rxx(0.2, i, i + 1)
+                qc.ryy(0.2, i, i + 1)
+        qc.measure_all()
+
+        # Without clamping, 12 layers of rxx/ryy on 40 qubits estimates ~20,481 MB.
+        # With max_bond_dimension=8, memory stays well under 64 MB.
+        backend = self.backend(
+            method="matrix_product_state",
+            matrix_product_state_max_bond_dimension=8,
+            max_memory_mb=64,
+        )
+        result = backend.run(qc, shots=1).result()
+        self.assertTrue(result.success)
+        self.assertLessEqual(result.results[0].metadata["required_memory_mb"], 64)
+
     @supported_methods(
         ["matrix_product_state"],
         [0.0, 0.4, 0.9],
