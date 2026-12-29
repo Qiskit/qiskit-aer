@@ -1899,6 +1899,10 @@ void MPS::initialize_component_internal(const reg_t &qubits,
   for (uint_t i = first; i <= last; i++) {
     q_reg_[i] = qubits_mps.q_reg_[i - first];
   }
+  // The internal bonds carry the Schmidt coefficients of the new state.
+  for (uint_t i = first; i < last; ++i) {
+    lambda_reg_[i] = qubits_mps.lambda_reg_[i - first];
+  }
 }
 
 void MPS::reset(const reg_t &qubits, RngEngine &rng) {
