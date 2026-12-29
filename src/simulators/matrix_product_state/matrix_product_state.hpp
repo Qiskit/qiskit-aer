@@ -315,7 +315,7 @@ void State::initialize_omp() {
 size_t State::required_memory_mb(uint_t num_qubits,
                                  const std::vector<Operations::Op> &ops) const {
   if (num_qubits > 1) {
-    MPSSizeEstimator est(num_qubits);
+    MPSSizeEstimator est(num_qubits, qreg_.get_max_bond_dimension());
     uint_t size = est.estimate(ops, gateset_);
     return (size >> 20);
   }

@@ -25,6 +25,7 @@ namespace MatrixProductState {
 class MPSSizeEstimator {
 protected:
   uint_t num_qubits_;
+  uint_t max_bond_dimension_ = UINT64_MAX;
   reg_t bond_dimensions_;
   std::vector<std::pair<uint_t, uint_t>> tensor_size_;
   reg_t qubit_map_;
@@ -32,9 +33,11 @@ protected:
 
 public:
   MPSSizeEstimator(void) {}
-  MPSSizeEstimator(uint_t nq) { initialize(nq); }
+  MPSSizeEstimator(uint_t nq, uint_t max_bond_dimension = UINT64_MAX) {
+    initialize(nq, max_bond_dimension);
+  }
 
-  void initialize(uint_t nq);
+  void initialize(uint_t nq, uint_t max_bond_dimension = UINT64_MAX);
 
   uint_t estimate(const std::vector<Operations::Op> &ops,
                   const stringmap_t<Gates> &gateset);
@@ -47,8 +50,9 @@ protected:
   void update(uint_t a);
 };
 
-void MPSSizeEstimator::initialize(uint_t nq) {
+void MPSSizeEstimator::initialize(uint_t nq, uint_t max_bond_dimension) {
   num_qubits_ = nq;
+  max_bond_dimension_ = max_bond_dimension;
   bond_dimensions_.resize(nq);
   tensor_size_.resize(nq);
   qubit_map_.resize(nq);
@@ -103,7 +107,16 @@ uint_t MPSSizeEstimator::estimate(const std::vector<Operations::Op> &ops,
     if (max_bond < bond_dimensions_[i])
       max_bond = bond_dimensions_[i];
   }
-  return num_qubits_ * (32 * max_bond * max_bond + 8 * max_bond);
+  // Guard against uint64_t overflow on uncapped large circuits
+  if (max_bond > (UINT64_MAX / 64) ||
+      (max_bond > 0 && max_bond > UINT64_MAX / (32 * max_bond))) {
+    return UINT64_MAX;
+  }
+  uint_t per_qubit = 32 * max_bond * max_bond + 8 * max_bond;
+  if (num_qubits_ > 0 && per_qubit > UINT64_MAX / num_qubits_) {
+    return UINT64_MAX;
+  }
+  return num_qubits_ * per_qubit;
 }
 
 void MPSSizeEstimator::apply_qubits(const reg_t &qubits) {
@@ -142,7 +155,9 @@ void MPSSizeEstimator::update(uint_t a) {
   uint_t rows = tensor_size_[a].first;
   uint_t cols = tensor_size_[a + 1].second;
 
-  bond_dimensions_[a] = std::min(rows * 2, cols * 2);
+  uint_t max_rows = (rows <= (UINT64_MAX >> 1)) ? (rows * 2) : UINT64_MAX;
+  uint_t max_cols = (cols <= (UINT64_MAX >> 1)) ? (cols * 2) : UINT64_MAX;
+  bond_dimensions_[a] = std::min(std::min(max_rows, max_cols), max_bond_dimension_);
 
   tensor_size_[a].first = rows;
   tensor_size_[a].second = bond_dimensions_[a];
