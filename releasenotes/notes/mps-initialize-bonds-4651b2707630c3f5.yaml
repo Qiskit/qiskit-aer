@@ -1,0 +1,6 @@
+---
+fixes:
+  - |
+    Fixed partial initialization with the matrix product state method losing
+    the Schmidt coefficients of the prepared state. This could produce an
+    unnormalized statevector and incorrect measurement probabilities.

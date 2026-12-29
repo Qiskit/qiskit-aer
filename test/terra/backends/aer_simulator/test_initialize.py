@@ -131,6 +131,18 @@ class TestInitialize(SimulatorTestCase):
         self.assertSuccess(result)
         self.compare_counts(result, circuits, targets, delta=delta * shots)
 
+    @supported_methods(["matrix_product_state"])
+    def test_initialize_schmidt_weights(self, method, device):
+        """A partial initialization preserves unequal Schmidt coefficients."""
+        circ = QuantumCircuit(3)
+        circ.x(2)
+        circ.initialize([0.8, 0, 0, 0.6j], [0, 1])
+        circ.save_statevector()
+        result = self.backend(method=method, device=device).run(circ, shots=1).result()
+        expected = np.array([0, 0, 0, 0, 0.8, 0, 0, 0.6j])
+        self.assertAlmostEqual(abs(np.vdot(expected, result.get_statevector(circ))), 1)
+        self.assertAlmostEqual(np.linalg.norm(result.get_statevector(circ)), 1)
+
     @supported_methods(SUPPORTED_METHODS)
     def test_initialize_entangled_qubits(self, method, device):
         """Test initialize entangled qubits"""
