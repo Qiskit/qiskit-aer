@@ -510,6 +510,8 @@ private:
                                      const cvector_t &statevector,
                                      RngEngine &rng);
 
+  reg_t measure_sorted_positions(const reg_t &positions,
+                                 const rvector_t &rands);
   void reset_internal(const reg_t &qubits, RngEngine &rng);
   void measure_reset_update_internal(const reg_t &qubits,
                                      const reg_t &meas_state);

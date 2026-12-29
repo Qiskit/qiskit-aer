@@ -175,6 +175,27 @@ class TestInitialize(SimulatorTestCase):
         sampling = result.results[0].metadata.get("measure_sampling", None)
         self.assertFalse(sampling)
 
+    @supported_methods(["matrix_product_state"])
+    def test_initialize_preserves_spectators(self, method, device):
+        """Initializing the middle qubit must preserve the outer Bell pair."""
+        backend = self.backend(method=method, device=device)
+        for direct in (True, False):
+            circ = QuantumCircuit(3)
+            circ.h(0)
+            if direct:
+                circ.cx(0, 2)
+            else:
+                circ.cx(0, 1)
+                circ.cx(1, 2)
+                circ.cx(0, 1)
+            circ.initialize([0.8, 0.6], [1])
+            circ.save_statevector()
+            result = backend.run(circ, shots=1, fusion_enable=False, seed_simulator=77).result()
+            expected = np.array([0.8, 0, 0.6, 0, 0, 0.8, 0, 0.6]) / np.sqrt(2)
+            state = result.get_statevector(circ)
+            self.assertAlmostEqual(abs(np.vdot(expected, state)), 1)
+            self.assertAlmostEqual(np.linalg.norm(state), 1)
+
     @supported_methods(SUPPORTED_METHODS)
     def test_initialize_with_labels(self, method, device):
         """Test sampling optimization"""
