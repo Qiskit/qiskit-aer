@@ -1754,8 +1754,9 @@ void MPS::apply_initialize(const reg_t &qubits, const cvector_t &statevector,
   // assumes order 3,2,1,0
   for (uint_t i = 0; i < num_qubits; i++)
     output_qubits[i] = num_qubits - 1 - i;
-  permute_all_qubits(statevector, internal_qubits, output_qubits,
-                     reordered_statevector);
+  // Full initialization rebuilds the chain in logical order.
+  const auto &order = num_qubits == num_qubits_ ? qubits : internal_qubits;
+  permute_all_qubits(statevector, order, output_qubits, reordered_statevector);
 
   if (num_qubits == num_qubits_)
     initialize_from_statevector_internal(internal_qubits,

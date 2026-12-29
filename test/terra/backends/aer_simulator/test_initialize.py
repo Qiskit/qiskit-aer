@@ -195,6 +195,20 @@ class TestInitialize(SimulatorTestCase):
                         index = int("{}{}{}{}".format(q4, q3, q2, q1), 2)
                         self.assertAlmostEqual(actual[index], 0.25 * p1 * p2 * p3 * p4)
 
+    @supported_methods(["matrix_product_state"])
+    def test_initialize_after_reordering(self, method, device):
+        """A full preparation must discard the previous chain ordering."""
+        circ = QuantumCircuit(3)
+        circ.h(0)
+        circ.cx(0, 2)
+        circ.save_statevector(label="before")
+        expected = np.eye(8)[2]
+        circ.initialize(expected, [0, 1, 2])
+        circ.save_statevector()
+        backend = self.backend(method=method, device=device)
+        result = backend.run(circ, shots=1, fusion_enable=False).result()
+        np.testing.assert_allclose(np.abs(result.get_statevector(circ)), expected, atol=1e-10)
+
     @supported_methods(SUPPORTED_METHODS)
     def test_initialize_with_int(self, method, device):
         """Test sampling with int"""
